@@ -3,7 +3,6 @@
 #include "ui/Icons.h"
 #include "ui/Controls.h"
 #include "utilities/AppIcon.h"
-#include <shlobj.h>
 #include <algorithm>
 #include <cwctype>
 
@@ -89,20 +88,11 @@ ProfileListView::GetOrCreateIconBitmap(Renderer& r, const ColorProfile& profile)
     IconEntry& entry = m_iconCache[key];
     entry.attempted = true;
 
-    // First, try to load from ProfileIcons/{id}/icon.*
-    wchar_t appData[MAX_PATH];
-    if (SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appData) == S_OK) {
-        std::wstring iconDir = std::wstring(appData) + L"\\Lumetra\\ProfileIcons\\" + profile.id + L"\\";
-        std::vector<std::wstring> iconPaths = {
-            iconDir + L"icon.png",
-            iconDir + L"icon.jpg",
-            iconDir + L"icon.jpeg"
-        };
-
-        for (const auto& path : iconPaths) {
-            entry.bitmap = r.LoadBitmapFromFile(path);
-            if (entry.bitmap) return entry.bitmap;
-        }
+    // Prefer the user's own icon, then fall back to the game art bundled
+    // next to the executable (see ProfileIconCandidates).
+    for (const std::wstring& path : ProfileIconCandidates(profile.id)) {
+        entry.bitmap = r.LoadBitmapFromFile(path);
+        if (entry.bitmap) return entry.bitmap;
     }
 
     // Fallback: try to extract icon from the executable if we have a full path.

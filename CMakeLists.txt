@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Lumetra
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Automatic display color profiles for games"
     LANGUAGES CXX RC
 )
@@ -164,8 +164,16 @@ add_custom_command(TARGET Lumetra POST_BUILD
     COMMENT "Copying screenshot notification sounds"
 )
 
+add_custom_command(TARGET Lumetra POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/ProfileIcons"
+        "$<TARGET_FILE_DIR:Lumetra>/ProfileIcons"
+    COMMENT "Copying bundled game profile icons"
+)
+
 install(TARGETS Lumetra RUNTIME DESTINATION ".")
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Sounds/" DESTINATION "Sounds")
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/ProfileIcons/" DESTINATION "ProfileIcons")
 install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CreateStartMenuShortcut.cmake")
 
 include(CTest)

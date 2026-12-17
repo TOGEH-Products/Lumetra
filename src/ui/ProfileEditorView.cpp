@@ -2,6 +2,7 @@
 #include "ui/UITheme.h"
 #include "ui/Controls.h"
 #include "ui/Icons.h"
+#include "utilities/AppIcon.h"
 #include <shlobj.h>
 #include <commdlg.h>
 #include <algorithm>
@@ -544,22 +545,12 @@ void ProfileEditorView::DrawHero(Renderer& r, const RECT& rcBounds) {
                                   UITheme::BORDER_STRONG, 0.40f, 12.0f, 4.0f);
     }
 
-    // Draw the actual icon content (icon glyph or custom image or monogram)
-    // Try to load custom icon from ProfileIcons/{id}/icon.* folder
+    // Draw the actual icon content (custom image, bundled game art or monogram)
     Microsoft::WRL::ComPtr<ID2D1Bitmap> customIcon;
     if (!isMonitor) {
-        wchar_t appData[MAX_PATH];
-        if (SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appData) == S_OK) {
-            std::wstring iconDir = std::wstring(appData) + L"\\Lumetra\\ProfileIcons\\" + m_editingProfile.id + L"\\";
-            std::vector<std::wstring> iconPaths = {
-                iconDir + L"icon.png",
-                iconDir + L"icon.jpg",
-                iconDir + L"icon.jpeg"
-            };
-            for (const auto& path : iconPaths) {
-                customIcon = r.LoadBitmapFromFile(path);
-                if (customIcon) break;
-            }
+        for (const std::wstring& path : ProfileIconCandidates(m_editingProfile.id)) {
+            customIcon = r.LoadBitmapFromFile(path);
+            if (customIcon) break;
         }
     }
 

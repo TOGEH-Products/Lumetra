@@ -1941,7 +1941,7 @@ void MainWindow::PaintSidebar(Renderer& r, const RECT& rcSidebar) {
                                  false, true, pauseStyle);
 
     TextStyle versionStyle = Typography::SmallMono();
-    r.DrawText(L"v0.2.0", versionStyle,
+    r.DrawText(L"v0.3.0", versionStyle,
                static_cast<float>(rcSidebar.left + 12),
                static_cast<float>(rcSidebar.bottom - 30),
                static_cast<float>(rcSidebar.right - rcSidebar.left - 24), 16.0f,

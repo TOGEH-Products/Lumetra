@@ -2,6 +2,7 @@
 
 #include <shellapi.h>
 #include <commctrl.h>
+#include <shlobj.h>
 #include <string>
 #include <vector>
 
@@ -80,17 +81,51 @@ HICON ExtractExeIcon(const std::wstring& exePath, int desiredSizePx) {
         return sfi.hIcon; // caller owns this handle
     }
 
-    // Fallback: direct extraction from the file
-    HICON large = nullptr, small = nullptr;
-    if (ExtractIconExW(exePath.c_str(), 0, &large, &small, 1) > 0) {
-        HICON chosen = desiredSizePx <= 16 ? small : large;
-        HICON discard = desiredSizePx <= 16 ? large : small;
+    // Fallback: direct extraction from the file. Note this header pulls in
+    // <rpcndr.h>, which defines `small` as a macro, so avoid that identifier.
+    HICON largeIcon = nullptr;
+    HICON smallIcon = nullptr;
+    if (ExtractIconExW(exePath.c_str(), 0, &largeIcon, &smallIcon, 1) > 0) {
+        HICON chosen = desiredSizePx <= 16 ? smallIcon : largeIcon;
+        HICON discard = desiredSizePx <= 16 ? largeIcon : smallIcon;
         if (discard) DestroyIcon(discard);
         return chosen;
     }
-    if (large) DestroyIcon(large);
-    if (small) DestroyIcon(small);
+    if (largeIcon) DestroyIcon(largeIcon);
+    if (smallIcon) DestroyIcon(smallIcon);
     return nullptr;
+}
+
+std::vector<std::wstring> ProfileIconCandidates(const std::wstring& profileId) {
+    std::vector<std::wstring> paths;
+    if (profileId.empty()) {
+        return paths;
+    }
+
+    static constexpr const wchar_t* kFileNames[] = {
+        L"icon.png", L"icon.jpg", L"icon.jpeg"
+    };
+
+    // The user's own icon always wins.
+    wchar_t appData[MAX_PATH] = {};
+    if (SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appData) == S_OK) {
+        const std::wstring dir =
+            std::wstring(appData) + L"\\Lumetra\\ProfileIcons\\" + profileId + L"\\";
+        for (const wchar_t* name : kFileNames) {
+            paths.push_back(dir + name);
+        }
+    }
+
+    // Art bundled next to the executable provides the built-in game icons.
+    const std::wstring exeDir = ExeDirectory();
+    if (!exeDir.empty()) {
+        const std::wstring dir = exeDir + L"\\ProfileIcons\\" + profileId + L"\\";
+        for (const wchar_t* name : kFileNames) {
+            paths.push_back(dir + name);
+        }
+    }
+
+    return paths;
 }
 
 } // namespace prismshift
