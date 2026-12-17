@@ -69,7 +69,7 @@ void TrayIcon::ShowContextMenu(HWND hwnd, bool isPaused, bool startupEnabled) {
     if (!hMenu) return;
 
     // Header info item (disabled)
-    AppendMenuW(hMenu, MF_STRING | MF_DISABLED | MF_GRAYED, IDM_TRAY_TITLE, L"Lumetra v0.2.0");
+    AppendMenuW(hMenu, MF_STRING | MF_DISABLED | MF_GRAYED, IDM_TRAY_TITLE, L"Lumetra v0.3.0");
 
     // Switching status item
     std::wstring statusStr = isPaused ? L"● Switching: PAUSED" : L"● Automatic Switching: ON";

@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <string>
+#include <vector>
 
 namespace prismshift {
 
@@ -17,5 +18,11 @@ HICON LoadAppIcon();
 // The returned handle IS owned by the caller and must be destroyed with
 // DestroyIcon when no longer needed.
 HICON ExtractExeIcon(const std::wstring& exePath, int desiredSizePx = 32);
+
+// Returns candidate icon file paths for a profile in priority order: the
+// user's own override under %APPDATA%\Lumetra\ProfileIcons\{id}\ first, then
+// the game art bundled next to the executable under ProfileIcons\{id}\.
+// Callers attempt each path in turn and use the first that loads.
+std::vector<std::wstring> ProfileIconCandidates(const std::wstring& profileId);
 
 } // namespace prismshift
