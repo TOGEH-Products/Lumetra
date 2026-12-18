@@ -392,7 +392,8 @@ void ProfileListView::Paint(Renderer& r, const RECT& rcBounds,
                     static_cast<float>(rcAvatar.top) + pad,
                     static_cast<float>(rcAvatar.right) - pad,
                     static_cast<float>(rcAvatar.bottom) - pad);
-                r.DrawBitmap(iconBmp.Get(), destF);
+                // Round the icon to match the monogram tile's corners (8 - 3 pad).
+                r.DrawBitmapRounded(iconBmp.Get(), destF, 5.0f);
             } else {
                 TextStyle monoStyle = Typography::CardHeading();
                 monoStyle.sizeDip = 12.0f;

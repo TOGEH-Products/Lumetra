@@ -11,7 +11,7 @@
 - The local Git repository is newly initialized on `main` with no commits, so no prior history exists here to audit. Review any history before importing it.
 - Review the staged file list and scan the exact release tree for personal data and secrets. Rotate any credentials if actual credentials are discovered in material that was shared or committed elsewhere.
 - Canonical public repository: owner `TOGEH-Products`, repository `Lumetra`, URL <https://github.com/TOGEH-Products/Lumetra>. The owner identity is a personal developer/publisher identity, not a registered company.
-- Set up a trusted code-signing identity and decide how its public verification identity will be pinned before enabling any automatic installation.
+- Set up a trusted code-signing identity and decide how its public verification identity will be pinned. The updater currently applies SHA-256-verified packages on user-confirmed restart; Authenticode or another publisher-signature check is the recommended next hardening step.
 
 ## Review and publish to GitHub
 
@@ -28,6 +28,6 @@
 
 - Build a clean x64 Release configuration and run CTest.
 - Review the generated executable version metadata and the packaged file list.
-- Create stable release tag `v<version>` and attach `Lumetra-<version>-win-x64.zip`; verify GitHub exposes its SHA-256 digest.
-- Until trusted publisher-signature verification is implemented and tested, keep the updater in download-only mode and state clearly that users must verify and install packages themselves.
+- Create stable release tag `v<version>`; the Windows CI workflow on that tag builds, packages `Lumetra-<version>-win-x64.zip`, and attaches it to the release. Verify GitHub exposes the asset's SHA-256 digest.
+- The updater verifies the asset's SHA-256 digest and applies it only when the user clicks **Restart Now**. Until trusted publisher-signature verification is implemented and tested, note in the release notes that integrity is checked but the publisher is not yet authenticated, and recommend users verify packages from the official release page.
 - Publish release notes, supported Windows requirements, known limitations, and the exact asset/license notices.

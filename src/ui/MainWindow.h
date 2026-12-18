@@ -109,6 +109,7 @@ private:
         RECT download{};
         RECT later{};
         RECT gotIt{};
+        RECT restart{};
     };
 
     static constexpr UINT UPDATE_JOB_COMPLETE = WM_APP + 0x31;
@@ -158,7 +159,8 @@ private:
     [[nodiscard]] RECT AddFormRect() const;
     [[nodiscard]] RECT NavItemRect(Section section) const;
     [[nodiscard]] RECT TertiaryRailItemRect(int index) const;
-    [[nodiscard]] RECT PauseButtonRect() const;
+    [[nodiscard]] RECT RailUpdatesCardRect() const;
+    [[nodiscard]] RECT RailUpdateActionRect() const;
     [[nodiscard]] RECT HeaderStatusRect() const;
     [[nodiscard]] RECT ResetButtonRect() const;
     [[nodiscard]] RECT EmptyCtaRect() const;
@@ -198,6 +200,13 @@ private:
     [[nodiscard]] UpdateDialogLayout GetUpdateDialogLayout() const;
     void PaintUpdateDialog(Renderer& r);
     void SetUpdateStatus(const std::wstring& status);
+    // Records a dismissed update notice. Once the user has waved the notice off
+    // often enough, Lumetra quietly downloads + verifies the package so the
+    // next prompt can offer a one-click restart.
+    void NoteUpdateIgnored();
+    // Swaps in the verified package via a detached helper and quits so it can
+    // replace the running binaries, then relaunches Lumetra.
+    void ApplyDownloadedUpdate();
 
     // Applies the active theme to the DWM title bar (light vs dark chrome and
     // caption/border/text colours). Called on creation and on theme change.
@@ -253,13 +262,14 @@ private:
     bool m_updateNotificationVisible = false;
     bool m_updateShowingNotes = false;
     bool m_updateNoticeDismissed = false;
+    bool m_updateReadyToInstall = false;
     int m_updateDialogHover = -1;
     int m_updateNotesScroll = 0;
 
     bool m_hoverNavProfiles = false;
     bool m_hoverNavMonitor = false;
     bool m_hoverNavSettings = false;
-    bool m_hoverPauseButton = false;
+    bool m_hoverUpdateAction = false;
     bool m_hoverHeaderPill = false;
     bool m_hoverResetButton = false;
     bool m_hoverEmptyCta = false;
@@ -272,7 +282,7 @@ private:
     Anim m_navProfilesHover;
     Anim m_navMonitorHover;
     Anim m_navSettingsHover;
-    Anim m_pauseHover;
+    Anim m_updateActionHover;
     Anim m_pillHover;
     Anim m_resetHover;
     Anim m_emptyCtaHover;
@@ -283,6 +293,8 @@ private:
     std::wstring m_toastTitle;
     std::wstring m_toastBody;
     ULONGLONG m_toastExpire = 0;
+    bool m_toastHovered = false;
+    RECT m_toastRect{};
     Anim m_screenshotToastAnim;
     bool m_screenshotToastIsError = false;
     bool m_screenshotToastImageCopied = false;

@@ -568,9 +568,8 @@ UpdateDownloadResult UpdateService::DownloadRelease(
     result.success = true;
     result.filePath = filePath;
     result.message =
-        L"The package was downloaded and its SHA-256 integrity check passed. "
-        L"It was not executed or installed.";
-    Logger::Info(L"Verified a release package for manual inspection; no execution was attempted.");
+        L"The package was downloaded and its SHA-256 integrity check passed.";
+    Logger::Info(L"Verified a release package; it can be applied on restart.");
     return result;
 }
 

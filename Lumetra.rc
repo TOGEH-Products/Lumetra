@@ -18,8 +18,8 @@
 101 ICON "Icon.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,3,0,0
- PRODUCTVERSION 0,3,0,0
+ FILEVERSION 0,3,1,0
+ PRODUCTVERSION 0,3,1,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -36,12 +36,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "TOGEH-Products"
             VALUE "FileDescription", "Lumetra"
-            VALUE "FileVersion", "0.3.0.0"
+            VALUE "FileVersion", "0.3.1.0"
             VALUE "InternalName", "Lumetra"
             VALUE "LegalCopyright", "Copyright (C) 2026 TOGEH-Products"
             VALUE "OriginalFilename", "Lumetra.exe"
             VALUE "ProductName", "Lumetra"
-            VALUE "ProductVersion", "0.3.0.0"
+            VALUE "ProductVersion", "0.3.1.0"
         END
     END
     BLOCK "VarFileInfo"

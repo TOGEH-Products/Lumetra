@@ -95,6 +95,7 @@ ProfileEditorView::ProfileEditorView() {
     m_toggleHover.speed = 18.0f;
     m_nameHover.speed = 18.0f;
     m_avatarHover.speed = 18.0f;
+    m_iconResetHover.speed = 18.0f;
     m_resetHover.speed = 18.0f;
     m_saveHover.speed = 18.0f;
     m_compareHover.speed = 18.0f;
@@ -203,6 +204,7 @@ void ProfileEditorView::ResetHover() {
     m_hoverToggle = false;
     m_hoverName = false;
     m_hoverAvatar = false;
+    m_hoverIconReset = false;
     m_hoverReset = false;
     m_hoverSave = false;
     m_hoverCompare = false;
@@ -212,6 +214,7 @@ void ProfileEditorView::ResetHover() {
     m_toggleHover.To(0.0f);
     m_nameHover.To(0.0f);
     m_avatarHover.To(0.0f);
+    m_iconResetHover.To(0.0f);
     m_resetHover.To(0.0f);
     m_saveHover.To(0.0f);
     m_compareHover.To(0.0f);
@@ -261,6 +264,14 @@ RECT ProfileEditorView::GetAvatarRect(const RECT& rcBounds) const {
     RECT content = GetContentRect(rcBounds);
     return RECT{ content.left, rcBounds.top + HERO_TOP,
                  content.left + AVATAR, rcBounds.top + HERO_TOP + AVATAR };
+}
+
+RECT ProfileEditorView::GetResetIconRect(const RECT& rcBounds) const {
+    const RECT avatar = GetAvatarRect(rcBounds);
+    const int size = 18;
+    // A small disc resting on the lower-right corner of the hero avatar.
+    return RECT{ avatar.right - size + 6, avatar.bottom - size + 6,
+                 avatar.right + 6, avatar.bottom + 6 };
 }
 
 RECT ProfileEditorView::GetNameRect(const RECT& rcBounds) const {
@@ -611,6 +622,27 @@ void ProfileEditorView::DrawHero(Renderer& r, const RECT& rcBounds) {
         }
     }
 
+    // Reset-to-default affordance: only shown once a custom icon override
+    // exists, since otherwise there is nothing to undo.
+    if (!isMonitor && HasUserProfileIcon(m_editingProfile.id)) {
+        const RECT rcIconReset = GetResetIconRect(rcBounds);
+        const int cx = (rcIconReset.left + rcIconReset.right) / 2;
+        const int cy = (rcIconReset.top + rcIconReset.bottom) / 2;
+        const int radius = (rcIconReset.right - rcIconReset.left) / 2;
+        const float t = std::clamp(m_iconResetHover.value, 0.0f, 1.0f);
+        r.DrawShadowEllipse(static_cast<float>(cx), static_cast<float>(cy) + 1.0f,
+                            static_cast<float>(radius), static_cast<float>(radius),
+                            5.0f, 1.5f, UITheme::ShadowColor(0.28f));
+        UITheme::DrawDot(r, cx, cy, radius,
+                         UITheme::Mix(UITheme::BG_RAISED, UITheme::ACCENT,
+                                      0.12f + 0.6f * t));
+        UITheme::DrawDot(r, cx, cy, radius,
+                         UITheme::Mix(UITheme::BORDER_STRONG, UITheme::ACCENT, t),
+                         true);
+        Icons::Draw(r, Icons::Reset, rcIconReset, 9,
+                    UITheme::Mix(UITheme::TEXT_SECONDARY, UITheme::ACCENT_TEXT, t));
+    }
+
     RECT rcName = GetNameRect(rcBounds);
     const int nameRight = rcName.right - (m_hoverName && !m_editingName ? 20 : 0);
 
@@ -865,6 +897,318 @@ void ProfileEditorView::DrawFooter(Renderer& r, const RECT& rcBounds) {
     }
 }
 
+ProfileEditorView::IconManagerLayout
+ProfileEditorView::GetIconManagerLayout(const RECT& rcBounds) const {
+    IconManagerLayout layout{};
+    const int boundsW = rcBounds.right - rcBounds.left;
+    const int boundsH = rcBounds.bottom - rcBounds.top;
+    const int cardW = std::min(760, std::max(520, boundsW - 64));
+    const int cardH = std::min(470, std::max(360, boundsH - 64));
+    const int cx = (rcBounds.left + rcBounds.right) / 2;
+    const int cy = (rcBounds.top + rcBounds.bottom) / 2;
+    layout.card = RECT{ cx - cardW / 2, cy - cardH / 2, cx + cardW / 2, cy + cardH / 2 };
+
+    const int pad = 28;
+    const int headerH = 104;
+    const int footerH = 74;
+    const int artSize = std::min(cardH - headerH - footerH - pad,
+                                 cardW / 2 - pad - 20);
+    layout.preview = RECT{ layout.card.left + pad, layout.card.top + headerH,
+                           layout.card.left + pad + artSize,
+                           layout.card.top + headerH + artSize };
+
+    const int panelLeft = layout.preview.right + 28;
+    const int panelRight = layout.card.right - pad;
+    for (int i = 0; i < 3; ++i) {
+        const int top = layout.card.top + headerH + i * 62;
+        layout.options[i] = RECT{ panelLeft, top, panelRight, top + 54 };
+    }
+
+    layout.apply = RECT{ layout.card.right - pad - 150,
+                         layout.card.bottom - footerH + 18,
+                         layout.card.right - pad, layout.card.bottom - footerH + 54 };
+    layout.cancel = RECT{ layout.apply.left - 12 - 118, layout.apply.top,
+                          layout.apply.left - 12, layout.apply.bottom };
+    return layout;
+}
+
+ProfileEditorView::IconPreviewGeometry
+ProfileEditorView::GetIconPreviewGeometry(const IconManagerLayout& layout) const {
+    IconPreviewGeometry g;
+    if (!m_iconManager.bitmap) return g;
+
+    const RECT& pv = layout.preview;
+    const float inner = 14.0f;
+    const float availW = static_cast<float>(pv.right - pv.left) - inner * 2.0f;
+    const float availH = static_cast<float>(pv.bottom - pv.top) - inner * 2.0f;
+    if (availW <= 1.0f || availH <= 1.0f) return g;
+
+    const D2D1_SIZE_F sz = m_iconManager.bitmap->GetSize();
+    const float srcW = std::max(1.0f, sz.width);
+    const float srcH = std::max(1.0f, sz.height);
+    const float scale = std::min(availW / srcW, availH / srcH);
+    const float dstW = srcW * scale;
+    const float dstH = srcH * scale;
+
+    g.imageWidth = dstW;
+    g.imageHeight = dstH;
+    g.imageLeft = static_cast<float>(pv.left) + inner + (availW - dstW) * 0.5f;
+    g.imageTop = static_cast<float>(pv.top) + inner + (availH - dstH) * 0.5f;
+
+    g.keptSide = std::min(dstW, dstH);
+    g.slackX = dstW - g.keptSide;
+    g.slackY = dstH - g.keptSide;
+    g.keptLeft = g.imageLeft +
+                 std::clamp(m_iconManager.offsetX, 0.0f, 1.0f) * g.slackX;
+    g.keptTop = g.imageTop +
+                std::clamp(m_iconManager.offsetY, 0.0f, 1.0f) * g.slackY;
+    g.valid = true;
+    return g;
+}
+
+void ProfileEditorView::OpenIconManager(const std::wstring& sourcePath) {
+    m_screenshotHotkeyCapture.CancelListen();
+    m_editingName = false;
+    m_iconManager.active = true;
+    m_iconManager.sourcePath = sourcePath;
+    m_iconManager.fit = ProfileIconFit::CropSquare;
+    m_iconManager.hoverOption = -1;
+    m_iconManager.hoverCancel = false;
+    m_iconManager.hoverApply = false;
+    m_iconManager.message.clear();
+    m_iconManager.offsetX = 0.5f;
+    m_iconManager.offsetY = 0.5f;
+    m_iconManager.dragging = false;
+    m_iconManager.bitmap.Reset();
+    m_iconManager.bitmapTarget = nullptr;
+}
+
+void ProfileEditorView::ApplyIconManager() {
+    if (!m_iconManager.active) return;
+    const std::wstring source = m_iconManager.sourcePath;
+    const ProfileIconFit fit = m_iconManager.fit;
+    const float offsetX = m_iconManager.offsetX;
+    const float offsetY = m_iconManager.offsetY;
+    m_iconManager.active = false;
+    m_iconManager.dragging = false;
+    m_iconManager.bitmap.Reset();
+    m_iconManager.bitmapTarget = nullptr;
+    m_iconManager.message.clear();
+    if (!source.empty() &&
+        WriteProfileIconFromImage(m_editingProfile.id, source, fit, offsetX,
+                                  offsetY)) {
+        if (m_onIconChanged) m_onIconChanged();
+    }
+}
+
+void ProfileEditorView::CloseIconManager() {
+    m_iconManager.active = false;
+    m_iconManager.dragging = false;
+    m_iconManager.bitmap.Reset();
+    m_iconManager.bitmapTarget = nullptr;
+    m_iconManager.message.clear();
+}
+
+void ProfileEditorView::DrawIconManager(Renderer& r, const RECT& rcBounds) {
+    static const wchar_t* kFitLabels[3] = { L"Crop to square", L"Fit", L"Stretch" };
+    static const wchar_t* kFitDetails[3] = {
+        L"Trim the edges to fill the tile",
+        L"Whole image kept, letterboxed",
+        L"Fill the tile, allowing distortion"
+    };
+
+    const IconManagerLayout layout = GetIconManagerLayout(rcBounds);
+
+    // Scrim dims the editor behind the sheet.
+    const Color scrim(0.0f, 0.0f, 0.0f, UITheme::IsDark() ? 0.58f : 0.32f);
+    r.FillRectGradient(rcBounds, scrim, scrim);
+
+    UITheme::DrawElevatedCard(r, layout.card, 16, UITheme::BG_SURFACE,
+                              UITheme::BORDER, 0.55f, 26.0f, 9.0f);
+
+    // ---- Header ----
+    UITheme::DrawEyebrow(r, L"PROFILE ICON",
+                         RECT{ layout.card.left + 28, layout.card.top + 24,
+                               layout.card.right - 28, layout.card.top + 38 },
+                         UITheme::TEXT_TERTIARY, 9, FW_SEMIBOLD, 1.2f);
+    // Header copy stays inside the preview column so it never collides with the
+    // AUTOMATE panel on the right.
+    const int headerTextLeft = layout.card.left + 28;
+    const float headerTextW =
+        static_cast<float>(layout.preview.right - headerTextLeft);
+    {
+        TextStyle title = Typography::PageTitle();
+        title.sizeDip = 18.0f;
+        r.DrawText(L"Customize your icon", title,
+                   static_cast<float>(headerTextLeft),
+                   static_cast<float>(layout.card.top + 42), headerTextW, 24.0f,
+                   UITheme::TEXT_PRIMARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    }
+    {
+        TextStyle subtitle = Typography::Muted();
+        subtitle.wordWrap = true;
+        r.DrawText(L"Choose how your image maps onto the square game tile before saving.",
+                   subtitle, static_cast<float>(headerTextLeft),
+                   static_cast<float>(layout.card.top + 68), headerTextW, 32.0f,
+                   UITheme::TEXT_SECONDARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    }
+
+    // ---- Left: photo-editor preview ----
+    const RECT pv = layout.preview;
+    UITheme::DrawRoundedCard(r, pv, 12, UITheme::BG_INPUT, UITheme::BORDER_STRONG);
+
+    // Lazily decode the picked image against the active render target.
+    if (m_iconManager.bitmapTarget != r.GetTarget()) {
+        m_iconManager.bitmap.Reset();
+        m_iconManager.bitmapTarget = r.GetTarget();
+    }
+    if (!m_iconManager.bitmap && !m_iconManager.sourcePath.empty()) {
+        m_iconManager.bitmap = r.LoadBitmapFromFile(m_iconManager.sourcePath);
+        if (!m_iconManager.bitmap) {
+            m_iconManager.message = L"Could not read that image.";
+        }
+    }
+
+    if (m_iconManager.bitmap) {
+        const IconPreviewGeometry g = GetIconPreviewGeometry(layout);
+        const float dstL = g.imageLeft;
+        const float dstT = g.imageTop;
+        const float dstW = g.imageWidth;
+        const float dstH = g.imageHeight;
+        const D2D1_RECT_F imgRect = D2D1::RectF(dstL, dstT, dstL + dstW, dstT + dstH);
+        r.DrawBitmap(m_iconManager.bitmap.Get(), imgRect);
+
+        // The square that will actually become the icon.
+        const float keptSide = g.keptSide;
+        const float keptL = g.keptLeft;
+        const float keptT = g.keptTop;
+
+        // Excluded area: only crop actually discards pixels.
+        if (m_iconManager.fit == ProfileIconFit::CropSquare) {
+            const Color fade(0.0f, 0.0f, 0.0f, 0.62f);
+            r.FillRectGradient(D2D1::RectF(dstL, dstT, dstL + dstW, keptT), fade, fade);
+            r.FillRectGradient(D2D1::RectF(dstL, keptT + keptSide, dstL + dstW,
+                                           dstT + dstH), fade, fade);
+            r.FillRectGradient(D2D1::RectF(dstL, keptT, keptL, keptT + keptSide),
+                               fade, fade);
+            r.FillRectGradient(D2D1::RectF(keptL + keptSide, keptT, dstL + dstW,
+                                           keptT + keptSide), fade, fade);
+        }
+
+        // Rule-of-thirds grid, like a crop tool viewfinder.
+        const Color gridColor(UITheme::TEXT_PRIMARY, 0.22f);
+        for (int i = 1; i < 3; ++i) {
+            const float gx = keptL + keptSide * static_cast<float>(i) / 3.0f;
+            const float gy = keptT + keptSide * static_cast<float>(i) / 3.0f;
+            r.DrawLine(gx, keptT, gx, keptT + keptSide, gridColor, 1.0f);
+            r.DrawLine(keptL, gy, keptL + keptSide, gy, gridColor, 1.0f);
+        }
+
+        // Bright frame marks the kept region.
+        r.DrawRoundedRectOutline(
+            D2D1::RectF(keptL, keptT, keptL + keptSide, keptT + keptSide),
+            4.0f, 4.0f, UITheme::ACCENT, 1.5f);
+    } else {
+        r.DrawText(m_iconManager.message.empty() ? L"Loading image\u2026"
+                                                 : m_iconManager.message,
+                   Typography::Muted(),
+                   static_cast<float>(pv.left), static_cast<float>(pv.top),
+                   static_cast<float>(pv.right - pv.left),
+                   static_cast<float>(pv.bottom - pv.top),
+                   UITheme::TEXT_TERTIARY,
+                   DWRITE_TEXT_ALIGNMENT_CENTER,
+                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+
+    // ---- Right: Automate panel ----
+    const int panelLeft = layout.options[0].left;
+    const int panelRight = layout.options[0].right;
+    UITheme::DrawEyebrow(r, L"AUTOMATE",
+                         RECT{ panelLeft, layout.options[0].top - 22, panelRight,
+                               layout.options[0].top - 8 },
+                         UITheme::TEXT_TERTIARY, 9, FW_SEMIBOLD, 1.2f);
+
+    for (int i = 0; i < 3; ++i) {
+        const RECT& rc = layout.options[i];
+        const bool selected = static_cast<int>(m_iconManager.fit) == i;
+        const bool hovered = m_iconManager.hoverOption == i;
+        const COLORREF bg = selected ? UITheme::INVERSE
+                                     : (hovered ? UITheme::BG_HOVER
+                                                : UITheme::BG_INPUT);
+        const COLORREF border = selected ? UITheme::INVERSE : UITheme::BORDER_STRONG;
+        UITheme::DrawRoundedCard(r, rc, 10, bg, border);
+        const COLORREF titleColor =
+            selected ? UITheme::INVERSE_TEXT : UITheme::TEXT_PRIMARY;
+        const COLORREF detailColor =
+            selected ? UITheme::INVERSE_TEXT : UITheme::TEXT_TERTIARY;
+        r.DrawText(kFitLabels[i], Typography::Button(),
+                   static_cast<float>(rc.left + 14), static_cast<float>(rc.top + 7),
+                   static_cast<float>(rc.right - rc.left - 44), 18.0f, titleColor,
+                   DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+        TextStyle detail = Typography::Muted();
+        detail.sizeDip = 10.0f;
+        r.DrawText(kFitDetails[i], detail,
+                   static_cast<float>(rc.left + 14), static_cast<float>(rc.top + 29),
+                   static_cast<float>(rc.right - rc.left - 44), 16.0f, detailColor,
+                   DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+        if (selected) {
+            RECT rcCheck = { rc.right - 32, rc.top + 17, rc.right - 14, rc.top + 37 };
+            Icons::Draw(r, Icons::Check, rcCheck, 12, UITheme::INVERSE_TEXT);
+        }
+    }
+
+    // Legend explaining what the editor will keep.
+    std::wstring legend;
+    switch (m_iconManager.fit) {
+        case ProfileIconFit::CropSquare:
+            legend = L"The lit square is kept; the softened edges are cropped away.";
+            break;
+        case ProfileIconFit::Fit:
+            legend = L"The whole image is kept and centred inside the tile.";
+            break;
+        case ProfileIconFit::Stretch:
+            legend = L"The image is stretched to fill the tile edge to edge.";
+            break;
+    }
+    TextStyle legendStyle = Typography::Muted();
+    legendStyle.sizeDip = 10.0f;
+    legendStyle.wordWrap = true;
+    const int legendTop = layout.options[2].bottom + 14;
+    const int legendMaxBottom = layout.card.bottom - 74 - 8;
+    const int legendHeight = std::max(16, legendMaxBottom - legendTop);
+    r.DrawText(legend, legendStyle,
+               static_cast<float>(panelLeft), static_cast<float>(legendTop),
+               static_cast<float>(panelRight - panelLeft),
+               static_cast<float>(legendHeight), UITheme::TEXT_TERTIARY,
+               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+               true);
+
+    if (!m_iconManager.message.empty() && m_iconManager.bitmap) {
+        r.DrawText(m_iconManager.message, legendStyle,
+                   static_cast<float>(panelLeft),
+                   static_cast<float>(legendTop + 34),
+                   static_cast<float>(panelRight - panelLeft), 18.0f,
+                   UITheme::DANGER, DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    }
+
+    // ---- Footer ----
+    UITheme::DrawHLine(r, layout.cancel.left, layout.apply.right,
+                       layout.card.bottom - 74, UITheme::DIVIDER);
+    Controls::DrawButton(r, layout.cancel, L"Cancel",
+                         Controls::ButtonStyle::Secondary,
+                         m_iconManager.hoverCancel ? 1.0f : 0.0f, false, true,
+                         Typography::Button());
+    Controls::DrawButtonWithIcon(r, layout.apply, Icons::Check, L"Apply icon",
+                                 Controls::ButtonStyle::Primary,
+                                 m_iconManager.hoverApply ? 1.0f : 0.0f, false, true,
+                                 Typography::Button());
+}
+
 void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
     UITheme::FillSolidRect(r, rcBounds, UITheme::BG_CANVAS);
 
@@ -872,6 +1216,7 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
     m_toggleHover.Towards(m_hoverToggle);
     m_nameHover.Towards(m_hoverName);
     m_avatarHover.Towards(m_hoverAvatar);
+    m_iconResetHover.Towards(m_hoverIconReset);
     m_resetHover.Towards(m_hoverReset);
     m_saveHover.Towards(m_hoverSave);
     m_compareHover.Towards(m_hoverCompare);
@@ -1266,9 +1611,52 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
     }
 
     DrawFooter(r, rcBounds);
+
+    if (m_iconManager.active) {
+        DrawIconManager(r, rcBounds);
+    }
 }
 
 bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
+    if (m_iconManager.active) {
+        const IconManagerLayout layout = GetIconManagerLayout(rcBounds);
+        if (m_iconManager.dragging) {
+            const IconPreviewGeometry g = GetIconPreviewGeometry(layout);
+            if (g.valid) {
+                if (g.slackX > 0.5f) {
+                    m_iconManager.offsetX = std::clamp(
+                        m_iconManager.dragStartOffsetX +
+                            static_cast<float>(pt.x - m_iconManager.dragOrigin.x) /
+                                g.slackX,
+                        0.0f, 1.0f);
+                }
+                if (g.slackY > 0.5f) {
+                    m_iconManager.offsetY = std::clamp(
+                        m_iconManager.dragStartOffsetY +
+                            static_cast<float>(pt.y - m_iconManager.dragOrigin.y) /
+                                g.slackY,
+                        0.0f, 1.0f);
+                }
+            }
+            return true;
+        }
+        const int prevOption = m_iconManager.hoverOption;
+        const bool prevCancel = m_iconManager.hoverCancel;
+        const bool prevApply = m_iconManager.hoverApply;
+        m_iconManager.hoverOption = -1;
+        for (int i = 0; i < 3; ++i) {
+            if (PtInRect(&layout.options[i], pt)) {
+                m_iconManager.hoverOption = i;
+                break;
+            }
+        }
+        m_iconManager.hoverCancel = PtInRect(&layout.cancel, pt) != FALSE;
+        m_iconManager.hoverApply = PtInRect(&layout.apply, pt) != FALSE;
+        return prevOption != m_iconManager.hoverOption ||
+               prevCancel != m_iconManager.hoverCancel ||
+               prevApply != m_iconManager.hoverApply;
+    }
+
     if (m_draggingSlider != SliderId::None) {
         size_t sliderCount = 0;
         const auto sliders = GetActiveSliders(sliderCount);
@@ -1288,6 +1676,7 @@ bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
     const bool prevToggle = m_hoverToggle;
     const bool prevName = m_hoverName;
     const bool prevAvatar = m_hoverAvatar;
+    const bool prevIconReset = m_hoverIconReset;
     const bool prevReset = m_hoverReset;
     const bool prevSave = m_hoverSave;
     const bool prevCompare = m_hoverCompare;
@@ -1297,6 +1686,7 @@ bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
     m_hoverToggle = false;
     m_hoverName = false;
     m_hoverAvatar = false;
+    m_hoverIconReset = false;
     m_hoverReset = false;
     m_hoverSave = false;
     m_hoverCompare = false;
@@ -1309,6 +1699,10 @@ bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
     if (!isMonitor) {
         RECT rcAvatar = GetAvatarRect(rcBounds);
         m_hoverAvatar = PtInRect(&rcAvatar, pt) != FALSE;
+        if (HasUserProfileIcon(m_editingProfile.id)) {
+            RECT rcIconReset = GetResetIconRect(rcBounds);
+            m_hoverIconReset = PtInRect(&rcIconReset, pt) != FALSE;
+        }
     }
 
     m_hoverName = !isMonitor && PtInRect(&rcName, pt) != FALSE;
@@ -1353,6 +1747,7 @@ bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
     return m_hoverSlider != prevSlider ||
            m_hoverToggle != prevToggle || m_hoverName != prevName ||
            m_hoverAvatar != prevAvatar ||
+           m_hoverIconReset != prevIconReset ||
            m_hoverReset != prevReset || m_hoverSave != prevSave ||
            m_hoverCompare != prevCompare || m_hoverHotkey != prevHotkey;
 }
@@ -1361,6 +1756,40 @@ bool ProfileEditorView::OnLButtonDown(POINT pt, const RECT& rcBounds) {
     const bool wasEditingName = m_editingName;
     RECT rcName = GetNameRect(rcBounds);
     const bool isMonitor = m_editingProfile.isDefault || m_editingProfile.id == L"monitor";
+
+    // The custom-icon manager owns all input while it is open.
+    if (m_iconManager.active) {
+        const IconManagerLayout layout = GetIconManagerLayout(rcBounds);
+        // Grab the kept square (anywhere over the preview) to slide it.
+        const IconPreviewGeometry g = GetIconPreviewGeometry(layout);
+        if (g.valid && (g.slackX > 0.5f || g.slackY > 0.5f) &&
+            PtInRect(&layout.preview, pt)) {
+            m_iconManager.dragging = true;
+            m_iconManager.dragOrigin = pt;
+            m_iconManager.dragStartOffsetX = m_iconManager.offsetX;
+            m_iconManager.dragStartOffsetY = m_iconManager.offsetY;
+            return true;
+        }
+        for (int i = 0; i < 3; ++i) {
+            if (PtInRect(&layout.options[i], pt)) {
+                m_iconManager.fit = static_cast<ProfileIconFit>(i);
+                return true;
+            }
+        }
+        if (PtInRect(&layout.cancel, pt)) {
+            CloseIconManager();
+            return true;
+        }
+        if (PtInRect(&layout.apply, pt)) {
+            ApplyIconManager();
+            return true;
+        }
+        // A click on the scrim outside the card cancels; inside is swallowed.
+        if (!PtInRect(&layout.card, pt)) {
+            CloseIconManager();
+        }
+        return true;
+    }
 
     // If listening for hotkey and clicked outside, cancel listening
     if (m_screenshotHotkeyCapture.IsListening()) {
@@ -1386,11 +1815,21 @@ bool ProfileEditorView::OnLButtonDown(POINT pt, const RECT& rcBounds) {
         m_editingName = false;
     }
 
-    // Avatar click: open file picker
+    // Reset-to-default disc: shown only when a custom override exists.
+    if (!isMonitor && HasUserProfileIcon(m_editingProfile.id)) {
+        RECT rcIconReset = GetResetIconRect(rcBounds);
+        if (PtInRect(&rcIconReset, pt)) {
+            if (RemoveUserProfileIcon(m_editingProfile.id)) {
+                if (m_onIconChanged) m_onIconChanged();
+            }
+            return true;
+        }
+    }
+
+    // Avatar click: pick an image, then hand it to the icon manager.
     if (!isMonitor) {
         RECT rcAvatar = GetAvatarRect(rcBounds);
         if (PtInRect(&rcAvatar, pt)) {
-            // Open file picker
             wchar_t filePath[MAX_PATH] = L"";
             OPENFILENAMEW ofn{};
             ofn.lStructSize = sizeof(ofn);
@@ -1402,18 +1841,7 @@ bool ProfileEditorView::OnLButtonDown(POINT pt, const RECT& rcBounds) {
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
             if (GetOpenFileNameW(&ofn)) {
-                // Create profile icon directory
-                wchar_t appData[MAX_PATH];
-                if (SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appData) == S_OK) {
-                    std::wstring iconDir = std::wstring(appData) + L"\\Lumetra\\ProfileIcons\\" + m_editingProfile.id + L"\\";
-                    SHCreateDirectoryExW(nullptr, iconDir.c_str(), nullptr);
-
-                    // Copy file to profile folder as "icon.{ext}"
-                    std::wstring srcPath(filePath);
-                    std::wstring ext = srcPath.substr(srcPath.find_last_of(L"."));
-                    std::wstring destPath = iconDir + L"icon" + ext;
-                    CopyFileW(filePath, destPath.c_str(), FALSE);
-                }
+                OpenIconManager(filePath);
             }
             return true;
         }
@@ -1593,6 +2021,13 @@ bool ProfileEditorView::OnLButtonDown(POINT pt, const RECT& rcBounds) {
 }
 
 bool ProfileEditorView::OnLButtonUp(POINT /*pt*/, const RECT& /*rcBounds*/) {
+    if (m_iconManager.active) {
+        if (m_iconManager.dragging) {
+            m_iconManager.dragging = false;
+            return true;
+        }
+        return false;
+    }
     bool changed = false;
     if (m_isComparing) {
         m_isComparing = false;
@@ -1611,6 +2046,7 @@ bool ProfileEditorView::OnLButtonUp(POINT /*pt*/, const RECT& /*rcBounds*/) {
 }
 
 bool ProfileEditorView::OnChar(wchar_t ch) {
+    if (m_iconManager.active) return false;
     if (!m_editingName) return false;
     if (ch == VK_BACK) {
         if (!m_editingProfile.name.empty()) m_editingProfile.name.pop_back();
@@ -1623,6 +2059,15 @@ bool ProfileEditorView::OnChar(wchar_t ch) {
 }
 
 bool ProfileEditorView::OnKeyDown(WPARAM wParam) {
+    // The icon manager is modal: Escape cancels it.
+    if (m_iconManager.active) {
+        if (wParam == VK_ESCAPE) {
+            CloseIconManager();
+            return true;
+        }
+        return false;
+    }
+
     // Hotkey capture takes priority
     if (m_screenshotHotkeyCapture.IsListening()) {
         return m_screenshotHotkeyCapture.OnKeyDown(wParam);
@@ -1654,6 +2099,7 @@ bool ProfileEditorView::TickAnimations(float dt) {
     active |= m_toggleHover.Advance(dt);
     active |= m_nameHover.Advance(dt);
     active |= m_avatarHover.Advance(dt);
+    active |= m_iconResetHover.Advance(dt);
     active |= m_resetHover.Advance(dt);
     active |= m_saveHover.Advance(dt);
     active |= m_compareHover.Advance(dt);
@@ -1666,7 +2112,7 @@ bool ProfileEditorView::HasActiveAnimations() const {
     if (m_draggingSlider != SliderId::None || m_sliderPreviewPending ||
         !m_toggleAnim.Settled() ||
         !m_toggleHover.Settled() || !m_nameHover.Settled() ||
-        !m_avatarHover.Settled() ||
+        !m_avatarHover.Settled() || !m_iconResetHover.Settled() ||
         !m_resetHover.Settled() || !m_saveHover.Settled() ||
         !m_compareHover.Settled() || !m_dirtyAnim.Settled()) {
         return true;

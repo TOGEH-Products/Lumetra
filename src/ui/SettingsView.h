@@ -171,7 +171,7 @@ private:
     std::wstring m_screenshotsDir;
     std::wstring m_screenshotGlobalHotkey;
     HotkeyCapture m_screenshotHotkeyCapture;
-    std::wstring m_version = L"0.3.0";
+    std::wstring m_version;
     std::wstring m_backend = L"Win32 gamma ramp + DWM color matrix";
     std::wstring m_updateStatus = L"Stable releases only.";
 

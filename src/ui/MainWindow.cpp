@@ -10,6 +10,7 @@
 #include "utilities/Preferences.h"
 #include "profiles/ProfileStorage.h"
 #include "updates/UpdateConfig.h"
+#include "updates/UpdateInstaller.h"
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -54,6 +55,9 @@ constexpr UINT_PTR TIMER_SCREENSHOT_TOAST_ANIMATION = 5;
 constexpr UINT_PTR TIMER_RESOLUTION_TOAST_ANIMATION = 6;
 constexpr UINT ANIMATION_INTERVAL_MS = 16;
 constexpr std::uint64_t UPDATE_CHECK_INTERVAL_SECONDS = 24ULL * 60 * 60;
+// How many update notices the user may dismiss before Lumetra quietly
+// downloads and verifies the package and offers a one-click restart.
+constexpr int UPDATE_IGNORE_THRESHOLD = 3;
 constexpr UINT TOAST_DURATION_MS = 2600;
 constexpr UINT IDM_SCREENSHOT_CLICK_OPEN_IMAGE = 3200;
 constexpr UINT IDM_SCREENSHOT_CLICK_OPEN_FOLDER = 3201;
@@ -178,7 +182,7 @@ MainWindow::MainWindow(ProfileManager& profileManager, DisplayManager& displayMa
     m_navProfilesHover.speed = 18.0f;
     m_navMonitorHover.speed = 18.0f;
     m_navSettingsHover.speed = 18.0f;
-    m_pauseHover.speed = 18.0f;
+    m_updateActionHover.speed = 18.0f;
     m_pillHover.speed = 18.0f;
     m_resetHover.speed = 18.0f;
     m_emptyCtaHover.speed = 18.0f;
@@ -255,6 +259,12 @@ MainWindow::MainWindow(ProfileManager& profileManager, DisplayManager& displayMa
     });
     m_editorView.SetScalingSupportCallback([this](int width, int height) {
         return m_resolutionManager.SupportsScaling(width, height);
+    });
+    m_editorView.SetIconChangedCallback([this]() {
+        // A custom icon was written (or cleared) on disk; drop the cached
+        // bitmaps so the list preview picks it up immediately.
+        m_listView.InvalidateIconCache();
+        Redraw();
     });
 
     // ---- Add application ----
@@ -533,6 +543,7 @@ void MainWindow::SelectSection(Section section) {
     }
     m_section = section;
     m_listView.BlurSearch();
+    m_editorView.CloseIconManager();
 
     if (section == Section::Monitor) {
         SelectMonitor();
@@ -576,6 +587,7 @@ void MainWindow::SelectProfile(const std::wstring& profileId) {
 
     m_selectedProfileId = profileId;
     m_listView.SetSelectedId(profileId);
+    m_editorView.CloseIconManager();
     m_editorView.LoadProfile(*profile);
     m_editorView.SetScalingModesSupported(
         profile->resolutionProfile &&
@@ -590,6 +602,7 @@ void MainWindow::SelectProfile(const std::wstring& profileId) {
 
 void MainWindow::BeginAddApp() {
     m_addDialog.Reset();
+    m_editorView.CloseIconManager();
     m_detailMode = DetailMode::AddApp;
     m_section = Section::GameProfiles;
     Redraw();
@@ -1000,6 +1013,48 @@ void MainWindow::StartUpdateDownload() {
     StartUpdateJob(UpdateJobKind::Download, false, L"", m_availableRelease);
 }
 
+void MainWindow::NoteUpdateIgnored() {
+    if (m_preferences.updateIgnoreCount < 1000) {
+        ++m_preferences.updateIgnoreCount;
+    }
+    SavePreferences();
+    if (m_preferences.updateIgnoreCount >= UPDATE_IGNORE_THRESHOLD &&
+        m_availableRelease && m_updateDownloadPath.empty() &&
+        !m_updateJobRunning.load()) {
+        // Quietly fetch and verify; the result handler offers the restart.
+        StartUpdateDownload();
+    }
+}
+
+void MainWindow::ApplyDownloadedUpdate() {
+    if (m_updateDownloadPath.empty()) {
+        ShowToast(L"Update unavailable",
+                  L"No verified package has been downloaded yet.");
+        return;
+    }
+    wchar_t modulePath[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
+    if (length == 0 || length == MAX_PATH) {
+        ShowToast(L"Update failed",
+                  L"Lumetra could not determine where it is installed.");
+        return;
+    }
+    const std::filesystem::path exePath(modulePath);
+    const std::wstring installDirectory = exePath.parent_path().wstring();
+    std::wstring error;
+    if (!LaunchUpdateInstall(m_updateDownloadPath, installDirectory,
+                             exePath.wstring(), error)) {
+        ShowToast(L"Update failed", error);
+        return;
+    }
+    m_preferences.updateIgnoreCount = 0;
+    SavePreferences();
+    Logger::Info(
+        L"Update helper launched; quitting so it can replace the binaries.");
+    // The helper waits for this process to exit before swapping binaries.
+    PostQuitMessage(0);
+}
+
 void MainWindow::StartUpdateJob(UpdateJobKind kind, bool manual,
                                 std::wstring version,
                                 std::optional<ReleaseInfo> release) {
@@ -1114,7 +1169,23 @@ void MainWindow::HandleUpdateJobResult(UpdateJobResult& result) {
         m_updateNotesScroll = 0;
         SetUpdateStatus(L"Version " + m_updateNotesVersion +
                         L" is available. Last successful check: " + lastCheck +
-                        L". Download-only until trusted signing is configured.");
+                        L".");
+
+        // The user has waved this notice off often enough: quietly fetch and
+        // verify the package so the next prompt can offer a one-click restart.
+        if (m_preferences.updateIgnoreCount >= UPDATE_IGNORE_THRESHOLD) {
+            if (!m_updateDownloadPath.empty()) {
+                m_updateReadyToInstall = true;
+                m_updateShowingNotes = false;
+                m_updateNoticeDismissed = false;
+                m_updateNotificationVisible = true;
+                if (IsVisible()) Redraw();
+            } else {
+                StartUpdateDownload();
+            }
+            return;
+        }
+
         if (!m_updateNoticeDismissed) {
             m_updateShowingNotes = false;
             m_updateNotificationVisible = true;
@@ -1139,9 +1210,20 @@ void MainWindow::HandleUpdateJobResult(UpdateJobResult& result) {
             return;
         }
         m_updateDownloadPath = result.download.filePath;
-        SetUpdateStatus(L"SHA-256 integrity check passed. The package was not installed.");
-        ShowToast(L"Download ready",
-                  L"Verified package saved to Downloads. Lumetra did not run it.");
+        SetUpdateStatus(
+            L"SHA-256 integrity check passed. Restart Lumetra to apply the update.");
+        m_updateReadyToInstall = true;
+        m_updateShowingNotes = false;
+        m_updateNoticeDismissed = false;
+        if (IsVisible()) {
+            m_updateNotificationVisible = true;
+            Redraw();
+        } else if (m_pTrayIcon && m_preferences.notifications) {
+            m_pTrayIcon->ShowBalloonTip(
+                L"Lumetra is ready to update",
+                L"Restart Lumetra to apply version " + m_updateNotesVersion +
+                    L".");
+        }
         return;
     }
 
@@ -1189,6 +1271,12 @@ MainWindow::UpdateDialogLayout MainWindow::GetUpdateDialogLayout() const {
     if (m_updateShowingNotes) {
         layout.gotIt = RECT{ layout.card.right - 144, buttonTop,
                              layout.card.right - 28, buttonTop + 36 };
+    } else if (m_updateReadyToInstall) {
+        const int center = (layout.card.left + layout.card.right) / 2;
+        layout.restart = RECT{ center - 164, buttonTop, center - 8,
+                               buttonTop + 36 };
+        layout.later = RECT{ center + 8, buttonTop, center + 164,
+                             buttonTop + 36 };
     } else {
         const int center = (layout.card.left + layout.card.right) / 2;
         layout.whatsNew = RECT{ center - 238, buttonTop, center - 94,
@@ -1219,7 +1307,10 @@ void MainWindow::PaintUpdateDialog(Renderer& r) {
 
     TextStyle eyebrow = Typography::Muted();
     eyebrow.sizeDip = 10.0f;
-    r.DrawText(m_updateShowingNotes ? L"RELEASE NOTES" : L"STABLE RELEASE",
+    r.DrawText(m_updateShowingNotes ? L"RELEASE NOTES"
+                                    : (m_updateReadyToInstall
+                                           ? L"UPDATE READY"
+                                           : L"STABLE RELEASE"),
                eyebrow, static_cast<float>(layout.card.left + 28),
                static_cast<float>(layout.card.top + 24), 260.0f, 16.0f,
                UITheme::TEXT_TERTIARY);
@@ -1229,7 +1320,8 @@ void MainWindow::PaintUpdateDialog(Renderer& r) {
     const std::wstring titleText =
         m_updateShowingNotes
             ? L"What's New in " + m_updateNotesVersion
-            : L"Lumetra update available";
+            : (m_updateReadyToInstall ? L"Restart to finish updating"
+                                      : L"Lumetra update available");
     r.DrawText(titleText, title, static_cast<float>(layout.card.left + 28),
                static_cast<float>(layout.card.top + 47),
                static_cast<float>(layout.card.right - layout.card.left - 56),
@@ -1254,6 +1346,16 @@ void MainWindow::PaintUpdateDialog(Renderer& r) {
                    DWRITE_TEXT_ALIGNMENT_LEADING,
                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         r.GetTarget()->PopAxisAlignedClip();
+    } else if (m_updateReadyToInstall) {
+        r.DrawText(
+            L"Version " + m_updateNotesVersion +
+                L" has been downloaded and verified. Restart Lumetra to apply it.",
+            body, static_cast<float>(layout.content.left),
+            static_cast<float>(layout.content.top),
+            static_cast<float>(layout.content.right - layout.content.left),
+            96.0f, UITheme::TEXT_SECONDARY,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     } else {
         const std::wstring installed =
             L"Installed: " + std::wstring(LUMETRA_VERSION) + L"\nAvailable: " +
@@ -1279,7 +1381,7 @@ void MainWindow::PaintUpdateDialog(Renderer& r) {
                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
         body.sizeDip = 10.0f;
         r.DrawText(
-            L"The package will be downloaded and checked for SHA-256 integrity only. It will not be executed or installed because trusted publisher signing is not configured.",
+            L"Lumetra downloads the verified package, checks its SHA-256 integrity, then installs it when you restart to finish the update.",
             body, static_cast<float>(layout.content.left),
             static_cast<float>(layout.content.top + 154),
             static_cast<float>(layout.content.right - layout.content.left),
@@ -1293,12 +1395,21 @@ void MainWindow::PaintUpdateDialog(Renderer& r) {
                              Controls::ButtonStyle::Primary,
                              m_updateDialogHover == 3 ? 1.0f : 0.0f,
                              false, true);
+    } else if (m_updateReadyToInstall) {
+        Controls::DrawButton(r, layout.restart, L"Restart Now",
+                             Controls::ButtonStyle::Primary,
+                             m_updateDialogHover == 4 ? 1.0f : 0.0f,
+                             false, true);
+        Controls::DrawButton(r, layout.later, L"Later",
+                             Controls::ButtonStyle::Secondary,
+                             m_updateDialogHover == 5 ? 1.0f : 0.0f,
+                             false, true);
     } else {
         Controls::DrawButton(r, layout.whatsNew, L"What's New",
                              Controls::ButtonStyle::Secondary,
                              m_updateDialogHover == 0 ? 1.0f : 0.0f,
                              false, true);
-        Controls::DrawButton(r, layout.download, L"Update Now",
+        Controls::DrawButton(r, layout.download, L"Download",
                              Controls::ButtonStyle::Primary,
                              m_updateDialogHover == 1 ? 1.0f : 0.0f,
                              false, true);
@@ -1665,14 +1776,19 @@ RECT MainWindow::TertiaryRailItemRect(int index) const {
     return RECT{ rail.left + 12, top, rail.right - 12, top + itemHeight };
 }
 
-RECT MainWindow::PauseButtonRect() const {
+RECT MainWindow::RailUpdatesCardRect() const {
     RECT sidebar = SidebarRect();
     const int cardBottom = sidebar.bottom - 44;
-    // Center a fixed-width button inside the card rather than stretching
-    // it edge-to-edge, so it doesn't look too wide on a 140-px sidebar.
-    const int btnW = 110;
-    const int cx = (sidebar.left + sidebar.right) / 2;
-    return RECT{ cx - btnW / 2, cardBottom - 44, cx + btnW / 2, cardBottom - 14 };
+    return RECT{ sidebar.left + 8, cardBottom - 116, sidebar.right - 8, cardBottom };
+}
+
+RECT MainWindow::RailUpdateActionRect() const {
+    RECT card = RailUpdatesCardRect();
+    // Center a fixed-width button inside the card rather than stretching it
+    // edge-to-edge, so it doesn't look too wide on the narrow rail.
+    const int btnW = 108;
+    const int cx = (card.left + card.right) / 2;
+    return RECT{ cx - btnW / 2, card.bottom - 44, cx + btnW / 2, card.bottom - 14 };
 }
 
 RECT MainWindow::HeaderStatusRect() const {
@@ -1893,55 +2009,51 @@ void MainWindow::PaintSidebar(Renderer& r, const RECT& rcSidebar) {
                    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 
-    // ---- Footer status card ----
-    const int cardBottom = rcSidebar.bottom - 44;
-    RECT rcCard = { rcSidebar.left + 8, cardBottom - 144, rcSidebar.right - 8, cardBottom };
+    // ---- Footer: updates ----
+    // The rail footer surfaces the update channel: the installed version plus a
+    // one-click check / review action. A hairline above it quietly separates it
+    // from the navigation list.
+    RECT rcCard = RailUpdatesCardRect();
+    UITheme::DrawHLine(r, rcSidebar.left + 20, rcSidebar.right - 20,
+                       rcCard.top - 16, UITheme::DIVIDER);
     UITheme::DrawGlassCard(r, rcCard, 12, UITheme::BG_RAISED, 0.9f, 0.45f, 15.0f, 5.0f);
 
-    UITheme::DrawEyebrow(r, L"AUTOMATION",
+    UITheme::DrawEyebrow(r, L"UPDATES",
                          RECT{ rcCard.left + 12, rcCard.top + 12, rcCard.right - 12,
                                rcCard.top + 24 },
                          UITheme::TEXT_TERTIARY, 8, FW_SEMIBOLD, 1.0f);
 
+    const bool hasUpdate = m_availableRelease.has_value();
     const int dotCx = rcCard.left + 14;
-    const int dotCy = rcCard.top + 38;
-    UITheme::DrawStatusDot(r, dotCx, dotCy, 3, m_isPaused ? UITheme::TEXT_SECONDARY : UITheme::INVERSE,
-                           m_isPaused);
+    const int dotCy = rcCard.top + 40;
+    UITheme::DrawStatusDot(r, dotCx, dotCy, 3,
+                           hasUpdate ? UITheme::ACCENT : UITheme::INVERSE, !hasUpdate);
 
     {
         TextStyle statusStyle = Typography::SmallLabel();
         statusStyle.sizeDip = 10.0f;
-        r.DrawText(m_isPaused ? L"Paused" : L"Running", statusStyle,
-                   static_cast<float>(dotCx + 10), static_cast<float>(rcCard.top + 28),
+        const std::wstring statusText =
+            hasUpdate ? L"Update available"
+                      : (m_updateJobRunning.load() ? L"Checking..." : L"Up to date");
+        r.DrawText(statusText.c_str(), statusStyle,
+                   static_cast<float>(dotCx + 10), static_cast<float>(rcCard.top + 30),
                    static_cast<float>(rcCard.right - 12 - (dotCx + 10)), 16.0f,
-                   m_isPaused ? UITheme::TEXT_SECONDARY : UITheme::TEXT_PRIMARY,
+                   hasUpdate ? UITheme::TEXT_PRIMARY : UITheme::TEXT_SECONDARY,
                    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 
-    UITheme::DrawEyebrow(r, L"ACTIVE PROFILE",
-                         RECT{ rcCard.left + 12, rcCard.top + 56, rcCard.right - 12,
-                               rcCard.top + 68 },
-                         UITheme::TEXT_TERTIARY, 7, FW_SEMIBOLD, 1.0f);
-
-    r.DrawText(m_activeProfileName.c_str(), Typography::SmallMono(),
-               static_cast<float>(rcCard.left + 12), static_cast<float>(rcCard.top + 68),
-               static_cast<float>(rcCard.right - 12 - (rcCard.left + 12)), 14.0f,
-               UITheme::TEXT_SECONDARY,
-               DWRITE_TEXT_ALIGNMENT_LEADING,
-               DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-               true);
-
-    RECT rcPause = PauseButtonRect();
-    TextStyle pauseStyle = Typography::SmallLabel();
-    pauseStyle.sizeDip = 10.0f;
-    pauseStyle.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
-    Controls::DrawButtonWithIcon(r, rcPause, m_isPaused ? Icons::Play : Icons::Pause,
-                                 m_isPaused ? L"Resume" : L"Pause",
-                                 Controls::ButtonStyle::Secondary, m_pauseHover.value,
-                                 false, true, pauseStyle);
+    RECT rcUpdateAction = RailUpdateActionRect();
+    TextStyle updateStyle = Typography::SmallLabel();
+    updateStyle.sizeDip = 10.0f;
+    updateStyle.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+    Controls::DrawButtonWithIcon(
+        r, rcUpdateAction, hasUpdate ? Icons::Bell : Icons::Refresh,
+        hasUpdate ? L"Update" : L"Check",
+        hasUpdate ? Controls::ButtonStyle::Primary : Controls::ButtonStyle::Secondary,
+        m_updateActionHover.value, false, true, updateStyle);
 
     TextStyle versionStyle = Typography::SmallMono();
-    r.DrawText(L"v0.3.0", versionStyle,
+    r.DrawText(L"v" LUMETRA_VERSION, versionStyle,
                static_cast<float>(rcSidebar.left + 12),
                static_cast<float>(rcSidebar.bottom - 30),
                static_cast<float>(rcSidebar.right - rcSidebar.left - 24), 16.0f,
@@ -2180,29 +2292,117 @@ void MainWindow::PaintToast(Renderer& r) {
     if (eased <= 0.01f) return;
 
     D2D1_SIZE_F size = r.GetTarget()->GetSize();
-    const int w = 320;
-    const int h = 68;
+
+    const int w = 340;
+    const int padX = 16;
+    const int iconSize = 30;
+    const int textX = padX + iconSize + 12;
+    const float textW = static_cast<float>(w - padX - textX);
+    const float titleLineH = 17.0f;
+    const float bodyLineH = 16.0f;
+    constexpr int kMaxTitleLines = 2;
+    constexpr int kMaxBodyLines = 3;
+
+    // Rough wrapped line count; the layout then ellipsizes to the clamped height.
+    auto lineCount = [&](const std::wstring& text, const TextStyle& style,
+                         float maxW) -> int {
+        if (text.empty() || maxW <= 1.0f) return 0;
+        const float natural = r.MeasureText(text, style);
+        if (natural <= 0.0f) return 1;
+        return std::max(1, static_cast<int>(std::ceil(natural / maxW)));
+    };
+
+    TextStyle titleStyle = Typography::Button();
+    titleStyle.wordWrap = true;
+    TextStyle bodyStyle = Typography::Muted();
+    bodyStyle.wordWrap = true;
+
+    const int titleLines =
+        std::clamp(lineCount(m_toastTitle, titleStyle, textW), 1, kMaxTitleLines);
+    const int bodyLines =
+        m_toastBody.empty()
+            ? 0
+            : std::clamp(lineCount(m_toastBody, bodyStyle, textW), 1, kMaxBodyLines);
+
+    const float cardH = 16.0f + titleLines * titleLineH +
+                        (bodyLines > 0 ? 4.0f + bodyLines * bodyLineH : 0.0f) + 16.0f;
+    const int h = static_cast<int>(std::ceil(cardH));
+
     const int x = static_cast<int>(size.width) - 24 - w;
     const int y = static_cast<int>(size.height) - 24 - h +
                   static_cast<int>((1.0f - eased) * 14.0f);
     RECT rcToast = { x, y, x + w, y + h };
+    m_toastRect = rcToast;
 
     UITheme::DrawGlassCard(r, rcToast, 12, UITheme::BG_RAISED, 1.0f, 0.50f, 18.0f, 6.0f);
 
-    RECT rcIcon = { rcToast.left + 16, rcToast.top + 19, rcToast.left + 46,
-                    rcToast.top + 49 };
+    RECT rcIcon = { rcToast.left + padX, rcToast.top + (h - iconSize) / 2,
+                    rcToast.left + padX + iconSize,
+                    rcToast.top + (h - iconSize) / 2 + iconSize };
     UITheme::DrawRoundedCard(r, rcIcon, 30, UITheme::INVERSE, UITheme::INVERSE);
     Icons::Draw(r, Icons::Check, rcIcon, 13, UITheme::INVERSE_TEXT);
 
-    r.DrawText(m_toastTitle.c_str(), Typography::Button(),
-               static_cast<float>(rcIcon.right + 12), static_cast<float>(rcToast.top + 14),
-               static_cast<float>(rcToast.right - 16 - (rcIcon.right + 12)), 20.0f,
-               UITheme::TEXT_PRIMARY);
+    const float toastTextLeft = static_cast<float>(rcToast.left + textX);
+    float textTop = static_cast<float>(rcToast.top + 16);
+    r.DrawText(m_toastTitle, titleStyle, toastTextLeft, textTop, textW,
+               titleLines * titleLineH, UITheme::TEXT_PRIMARY,
+               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    textTop += titleLines * titleLineH;
+    if (bodyLines > 0) {
+        textTop += 4.0f;
+        r.DrawText(m_toastBody, bodyStyle, toastTextLeft, textTop, textW,
+                   bodyLines * bodyLineH, UITheme::TEXT_TERTIARY,
+                   DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                   true);
+    }
 
-    r.DrawText(m_toastBody.c_str(), Typography::Muted(),
-               static_cast<float>(rcIcon.right + 12), static_cast<float>(rcToast.top + 35),
-               static_cast<float>(rcToast.right - 16 - (rcIcon.right + 12)), 20.0f,
-               UITheme::TEXT_TERTIARY);
+    // Hovering the card opens a bubble above it with the untruncated text.
+    if (m_toastHovered) {
+        const int bubbleW = std::min(440, static_cast<int>(size.width) - 48);
+        const float bubblePadX = 16.0f;
+        const float bubbleTextW = static_cast<float>(bubbleW) - bubblePadX * 2.0f;
+        constexpr int kMaxBubbleTitleLines = 4;
+        constexpr int kMaxBubbleBodyLines = 14;
+        const int rawTitleLines = m_toastTitle.empty()
+                                      ? 0
+                                      : std::max(1, lineCount(m_toastTitle, titleStyle,
+                                                              bubbleTextW));
+        const int rawBodyLines =
+            m_toastBody.empty()
+                ? 0
+                : std::max(1, lineCount(m_toastBody, bodyStyle, bubbleTextW));
+        const int bubbleTitleLines = std::min(rawTitleLines, kMaxBubbleTitleLines);
+        const int bubbleBodyLines = std::min(rawBodyLines, kMaxBubbleBodyLines);
+        const float bubbleH =
+            16.0f + bubbleTitleLines * titleLineH +
+            (bubbleBodyLines > 0 ? 4.0f + bubbleBodyLines * bodyLineH : 0.0f) + 16.0f;
+        const int bubbleHeight = static_cast<int>(std::ceil(bubbleH));
+        const int bx = std::max(24, static_cast<int>(size.width) - 24 - bubbleW);
+        const int by = static_cast<int>(std::max<LONG>(
+            12, rcToast.top - 10 - static_cast<LONG>(bubbleHeight)));
+        RECT rcBubble = { bx, by, bx + bubbleW, by + bubbleHeight };
+        UITheme::DrawGlassCard(r, rcBubble, 12, UITheme::BG_RAISED, 1.02f, 0.62f,
+                               26.0f, 8.0f);
+        float ty = static_cast<float>(rcBubble.top + 16);
+        if (bubbleTitleLines > 0) {
+            r.DrawText(m_toastTitle, titleStyle,
+                       static_cast<float>(rcBubble.left) + bubblePadX, ty, bubbleTextW,
+                       bubbleTitleLines * titleLineH, UITheme::TEXT_PRIMARY,
+                       DWRITE_TEXT_ALIGNMENT_LEADING,
+                       DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                       rawTitleLines > kMaxBubbleTitleLines);
+            ty += bubbleTitleLines * titleLineH;
+        }
+        if (bubbleBodyLines > 0) {
+            ty += 4.0f;
+            r.DrawText(m_toastBody, bodyStyle,
+                       static_cast<float>(rcBubble.left) + bubblePadX, ty, bubbleTextW,
+                       bubbleBodyLines * bodyLineH, UITheme::TEXT_TERTIARY,
+                       DWRITE_TEXT_ALIGNMENT_LEADING,
+                       DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                       rawBodyLines > kMaxBubbleBodyLines);
+        }
+    }
 }
 
 void MainWindow::PaintScreenshotToast(Renderer& r) {
@@ -2369,7 +2569,7 @@ void MainWindow::StopAnimationTimer() {
 bool MainWindow::HasActiveAnimations() const {
     if (!m_navSlide.Settled() || !m_navMonitorHover.Settled() ||
         !m_navProfilesHover.Settled() || !m_navSettingsHover.Settled() ||
-        !m_pauseHover.Settled() || !m_pillHover.Settled() || !m_resetHover.Settled() ||
+        !m_updateActionHover.Settled() || !m_pillHover.Settled() || !m_resetHover.Settled() ||
         !m_emptyCtaHover.Settled() || !m_toastAnim.Settled()) {
         return true;
     }
@@ -2401,7 +2601,7 @@ void MainWindow::TickAnimations() {
     m_navMonitorHover.Advance(dt);
     m_navProfilesHover.Advance(dt);
     m_navSettingsHover.Advance(dt);
-    m_pauseHover.Advance(dt);
+    m_updateActionHover.Advance(dt);
     m_pillHover.Advance(dt);
     m_resetHover.Advance(dt);
     m_emptyCtaHover.Advance(dt);
@@ -2425,6 +2625,7 @@ void MainWindow::TickAnimations() {
         m_toastTitle.clear();
         m_toastBody.clear();
         m_toastExpire = 0;
+        m_toastHovered = false;
     }
     if (m_screenshotToastAnim.Settled() && m_screenshotToastAnim.target <= 0.0f) {
         m_screenshotToastIsError = false;
@@ -2788,11 +2989,34 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             }
 
             POINT pt = ToDip(POINT{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) });
+            // Hovering the notification card reveals its full text and holds it
+            // on screen until the pointer leaves.
+            {
+                const bool toastHover =
+                    !m_toastTitle.empty() && m_toastAnim.target > 0.0f &&
+                    PtInRect(&m_toastRect, pt) != FALSE;
+                if (toastHover != m_toastHovered) {
+                    m_toastHovered = toastHover;
+                    if (m_hwnd) {
+                        KillTimer(m_hwnd, TIMER_TOAST);
+                        if (!toastHover) {
+                            SetTimer(m_hwnd, TIMER_TOAST, TOAST_DURATION_MS, nullptr);
+                        }
+                    }
+                    Redraw();
+                }
+            }
             if (m_updateNotificationVisible) {
                 const UpdateDialogLayout layout = GetUpdateDialogLayout();
                 int hover = -1;
                 if (m_updateShowingNotes) {
                     if (PtInRect(&layout.gotIt, pt)) hover = 3;
+                } else if (m_updateReadyToInstall) {
+                    if (PtInRect(&layout.restart, pt)) {
+                        hover = 4;
+                    } else if (PtInRect(&layout.later, pt)) {
+                        hover = 5;
+                    }
                 } else if (PtInRect(&layout.whatsNew, pt)) {
                     hover = 0;
                 } else if (PtInRect(&layout.download, pt)) {
@@ -2811,7 +3035,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             RECT rcGameProfilesNav = NavItemRect(Section::GameProfiles);
             RECT rcMonitorNav = NavItemRect(Section::Monitor);
             RECT rcSettingsNav = NavItemRect(Section::Settings);
-            RECT rcPause = PauseButtonRect();
+            RECT rcUpdateAction = RailUpdateActionRect();
             RECT rcPill = HeaderStatusRect();
             RECT rcReset = ResetButtonRect();
             RECT rcEmptyCta = EmptyCtaRect();
@@ -2819,7 +3043,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             const bool navGameProfiles = PtInRect(&rcGameProfilesNav, pt) != FALSE;
             const bool navMonitor = PtInRect(&rcMonitorNav, pt) != FALSE;
             const bool navSettings = PtInRect(&rcSettingsNav, pt) != FALSE;
-            const bool pauseHover = PtInRect(&rcPause, pt) != FALSE;
+            const bool updateActionHover = PtInRect(&rcUpdateAction, pt) != FALSE;
             const bool pillHover = PtInRect(&rcPill, pt) != FALSE;
             const bool resetHover = PtInRect(&rcReset, pt) != FALSE;
             const bool emptyHover = m_section == Section::GameProfiles &&
@@ -2843,13 +3067,13 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 
             if (navGameProfiles != m_hoverNavProfiles ||
                 navMonitor != m_hoverNavMonitor || navSettings != m_hoverNavSettings ||
-                pauseHover != m_hoverPauseButton || pillHover != m_hoverHeaderPill ||
+                updateActionHover != m_hoverUpdateAction || pillHover != m_hoverHeaderPill ||
                 resetHover != m_hoverResetButton || emptyHover != m_hoverEmptyCta ||
                 prevTertiaryTab != m_hoverTertiaryTab) {
                 m_hoverNavProfiles = navGameProfiles;
                 m_hoverNavMonitor = navMonitor;
                 m_hoverNavSettings = navSettings;
-                m_hoverPauseButton = pauseHover;
+                m_hoverUpdateAction = updateActionHover;
                 m_hoverHeaderPill = pillHover;
                 m_hoverResetButton = resetHover;
                 m_hoverEmptyCta = emptyHover;
@@ -2859,7 +3083,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             m_navProfilesHover.Towards(m_hoverNavProfiles);
             m_navMonitorHover.Towards(m_hoverNavMonitor);
             m_navSettingsHover.Towards(m_hoverNavSettings);
-            m_pauseHover.Towards(m_hoverPauseButton);
+            m_updateActionHover.Towards(m_hoverUpdateAction);
             m_pillHover.Towards(m_hoverHeaderPill);
             m_resetHover.Towards(m_hoverResetButton);
             m_emptyCtaHover.Towards(m_hoverEmptyCta);
@@ -2888,10 +3112,17 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 
         case WM_MOUSELEAVE: {
             m_trackingMouse = false;
+            if (m_toastHovered) {
+                m_toastHovered = false;
+                if (m_hwnd && !m_toastTitle.empty()) {
+                    KillTimer(m_hwnd, TIMER_TOAST);
+                    SetTimer(m_hwnd, TIMER_TOAST, TOAST_DURATION_MS, nullptr);
+                }
+            }
             m_hoverNavProfiles = false;
             m_hoverNavMonitor = false;
             m_hoverNavSettings = false;
-            m_hoverPauseButton = false;
+            m_hoverUpdateAction = false;
             m_hoverHeaderPill = false;
             m_hoverResetButton = false;
             m_hoverEmptyCta = false;
@@ -2899,7 +3130,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             m_navProfilesHover.To(0.0f);
             m_navMonitorHover.To(0.0f);
             m_navSettingsHover.To(0.0f);
-            m_pauseHover.To(0.0f);
+            m_updateActionHover.To(0.0f);
             m_pillHover.To(0.0f);
             m_resetHover.To(0.0f);
             m_emptyCtaHover.To(0.0f);
@@ -2933,16 +3164,30 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
                     }
                     return 0;
                 }
+                if (m_updateReadyToInstall) {
+                    if (PtInRect(&layout.restart, pt)) {
+                        ApplyDownloadedUpdate();
+                    } else if (PtInRect(&layout.later, pt)) {
+                        m_updateNotificationVisible = false;
+                        m_updateNoticeDismissed = true;
+                    }
+                    m_updateDialogHover = -1;
+                    Redraw();
+                    return 0;
+                }
                 if (PtInRect(&layout.whatsNew, pt)) {
                     m_updateShowingNotes = true;
                     m_updateNotesScroll = 0;
                 } else if (PtInRect(&layout.download, pt)) {
                     m_updateNotificationVisible = false;
                     m_updateNoticeDismissed = true;
+                    m_preferences.updateIgnoreCount = 0;
+                    SavePreferences();
                     StartUpdateDownload();
                 } else if (PtInRect(&layout.later, pt)) {
                     m_updateNotificationVisible = false;
                     m_updateNoticeDismissed = true;
+                    NoteUpdateIgnored();
                 }
                 m_updateDialogHover = -1;
                 Redraw();
@@ -2965,10 +3210,23 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
                 return 0;
             }
 
-            RECT rcPause = PauseButtonRect();
             RECT rcPill = HeaderStatusRect();
-            if (PtInRect(&rcPause, pt) || PtInRect(&rcPill, pt)) {
+            if (PtInRect(&rcPill, pt)) {
                 TogglePause();
+                return 0;
+            }
+
+            RECT rcUpdateAction = RailUpdateActionRect();
+            if (PtInRect(&rcUpdateAction, pt)) {
+                if (m_availableRelease) {
+                    // Review the available stable release in the update dialog.
+                    m_updateNotificationVisible = true;
+                    m_updateShowingNotes = false;
+                    m_updateDialogHover = -1;
+                    Redraw();
+                } else {
+                    StartUpdateCheck(true);
+                }
                 return 0;
             }
 
@@ -3137,7 +3395,9 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             if (m_updateNotificationVisible && wParam == VK_ESCAPE) {
                 m_updateNotificationVisible = false;
                 m_updateNoticeDismissed = true;
+                const bool wasReady = m_updateReadyToInstall;
                 m_updateShowingNotes = false;
+                if (!wasReady) NoteUpdateIgnored();
                 Redraw();
                 return 0;
             }

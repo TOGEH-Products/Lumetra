@@ -4,9 +4,13 @@ Notable user-facing changes are recorded here. This changelog does not replace r
 
 ## Unreleased
 
+## 0.3.1
+
+- Add an in-app **Updates** section that checks the latest stable GitHub release and compares version names. Updates are never forced: you can keep browsing, but if you dismiss the notice repeatedly Lumetra quietly downloads and SHA-256-verifies the package and offers a one-click restart that swaps in the new build and relaunches.
+- Add a **Reset to Default** action so a customized game-profile icon or display setup can always be reverted.
+- Add an adaptive custom-icon manager: preview how an icon will be cropped or fitted (with the excluded area dimmed), choose Crop to square / Fit / Stretch on the right, and cancel before it is applied to the profile. The overlay follows both the Obsidian and Paper themes.
 - Add Obsidian as the default monochrome theme and keep Paper as a selectable warm-light variant, with a shared flat, minimal interface.
 - Prepare public-facing project documentation, contribution guidance, and GitHub CI/security configuration.
-- Add stable-release checking and a fail-closed, non-executing download flow; the official repository must be configured and trusted publisher signing is not yet available.
 
 ## 0.3.0
 

@@ -24,6 +24,7 @@ constexpr const wchar_t* kLastAutomaticUpdateAttempt = L"LastAutomaticUpdateAtte
 constexpr const wchar_t* kLastSuccessfulUpdateCheck = L"LastSuccessfulUpdateCheck";
 constexpr const wchar_t* kLastShownReleaseNotesVersion = L"LastShownReleaseNotesVersion";
 constexpr const wchar_t* kLastRunVersion = L"LastRunVersion";
+constexpr const wchar_t* kUpdateIgnoreCount = L"UpdateIgnoreCount";
 
 bool ReadBool(HKEY key, const wchar_t* name, bool fallback) {
     DWORD value = 0;
@@ -74,6 +75,23 @@ void WriteUInt64(HKEY key, const wchar_t* name, std::uint64_t value) {
     const ULONGLONG data = value;
     RegSetValueExW(key, name, 0, REG_QWORD,
                    reinterpret_cast<const BYTE*>(&data), sizeof(data));
+}
+
+DWORD ReadDword(HKEY key, const wchar_t* name, DWORD fallback) {
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    DWORD type = 0;
+    if (RegQueryValueExW(key, name, nullptr, &type,
+                         reinterpret_cast<BYTE*>(&value), &size) == ERROR_SUCCESS &&
+        type == REG_DWORD && size == sizeof(value)) {
+        return value;
+    }
+    return fallback;
+}
+
+void WriteDword(HKEY key, const wchar_t* name, DWORD value) {
+    RegSetValueExW(key, name, 0, REG_DWORD,
+                   reinterpret_cast<const BYTE*>(&value), sizeof(value));
 }
 } // namespace
 
@@ -127,6 +145,8 @@ Preferences PreferencesStore::Load() {
     prefs.lastShownReleaseNotesVersion =
         ReadString(key, kLastShownReleaseNotesVersion, L"");
     prefs.lastRunVersion = ReadString(key, kLastRunVersion, L"");
+    prefs.updateIgnoreCount =
+        static_cast<int>(ReadDword(key, kUpdateIgnoreCount, 0));
     prefs.screenshotsDirectory = ReadString(key, kScreenshotsDirectory, prefs.screenshotsDirectory);
     prefs.screenshotGlobalHotkey = ReadString(
         key, kScreenshotGlobalHotkey, prefs.screenshotGlobalHotkey);
@@ -180,6 +200,9 @@ void PreferencesStore::Save(const Preferences& prefs) {
     WriteString(key, kLastShownReleaseNotesVersion,
                 prefs.lastShownReleaseNotesVersion);
     WriteString(key, kLastRunVersion, prefs.lastRunVersion);
+    const int ignoreCount =
+        prefs.updateIgnoreCount > 0 ? prefs.updateIgnoreCount : 0;
+    WriteDword(key, kUpdateIgnoreCount, static_cast<DWORD>(ignoreCount));
     WriteString(key, kScreenshotsDirectory, prefs.screenshotsDirectory);
     WriteString(key, kScreenshotGlobalHotkey, prefs.screenshotGlobalHotkey);
     const DWORD clickAction = static_cast<DWORD>(prefs.screenshotClickAction);

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Lumetra
-    VERSION 0.3.0
+    VERSION 0.3.1
     DESCRIPTION "Automatic display color profiles for games"
     LANGUAGES CXX RC
 )
@@ -65,6 +65,8 @@ set(LUMETRA_SOURCES
     src/updates/ReleaseMetadata.cpp
     src/updates/UpdateService.h
     src/updates/UpdateService.cpp
+    src/updates/UpdateInstaller.h
+    src/updates/UpdateInstaller.cpp
     src/ui/UITheme.h
     src/ui/Renderer.h
     src/ui/Renderer.cpp

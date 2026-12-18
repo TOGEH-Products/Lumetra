@@ -25,4 +25,30 @@ HICON ExtractExeIcon(const std::wstring& exePath, int desiredSizePx = 32);
 // Callers attempt each path in turn and use the first that loads.
 std::vector<std::wstring> ProfileIconCandidates(const std::wstring& profileId);
 
+// How a user-supplied image is mapped onto the square profile icon.
+enum class ProfileIconFit {
+    CropSquare, // centre-crop to the largest square, then scale to fill
+    Fit,        // scale to fit inside the square, padding with transparency
+    Stretch     // scale each axis to fill the square, allowing distortion
+};
+
+// True when the user has stored a custom icon override for this profile. When
+// false the profile falls back to its bundled art, executable icon or
+// monogram, so "reset to default" has nothing to undo.
+bool HasUserProfileIcon(const std::wstring& profileId);
+
+// Removes any custom icon override for this profile, reverting it to the
+// bundled art (or executable/monogram fallback). Returns true when at least
+// one override file was removed.
+bool RemoveUserProfileIcon(const std::wstring& profileId);
+
+// Decodes |sourcePath|, maps it onto a square icon using |fit| and writes the
+// result as a PNG override for |profileId|. |offsetX|/|offsetY| (0..1, 0.5 is
+// centred) slide the kept window within the source when |fit| is CropSquare.
+// Returns true on success.
+bool WriteProfileIconFromImage(const std::wstring& profileId,
+                               const std::wstring& sourcePath,
+                               ProfileIconFit fit, float offsetX = 0.5f,
+                               float offsetY = 0.5f, int outSizePx = 256);
+
 } // namespace prismshift

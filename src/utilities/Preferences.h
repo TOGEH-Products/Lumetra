@@ -37,6 +37,10 @@ struct Preferences {
     bool automaticUpdateChecks = true;
     std::uint64_t lastAutomaticUpdateAttempt = 0;
     std::uint64_t lastSuccessfulUpdateCheck = 0;
+    // How many times the user has dismissed an available-update notice without
+    // acting. After enough dismissals Lumetra quietly downloads the verified
+    // package and offers a restart.
+    int updateIgnoreCount = 0;
     std::wstring lastShownReleaseNotesVersion;
     std::wstring lastRunVersion;
     std::wstring screenshotsDirectory;        // Empty = use default (%USERPROFILE%\Pictures\Lumetra)
