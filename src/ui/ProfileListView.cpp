@@ -328,13 +328,17 @@ void ProfileListView::Paint(Renderer& r, const RECT& rcBounds,
         const bool isMonitor = profile.isDefault || profile.id == L"monitor";
         const bool isSelected = !m_selectedId.empty() && profile.id == m_selectedId;
         const float hover = std::clamp(m_rowHover[i].value, 0.0f, 1.0f);
+        const COLORREF profileAccent = isMonitor ? UITheme::ACCENT
+                                                  : UITheme::GetProfileAccent(profile.id);
 
         COLORREF bg = UITheme::Mix(UITheme::BG_SURFACE, UITheme::BG_HOVER, hover);
         COLORREF border = UITheme::Mix(UITheme::BG_SURFACE,
                                        UITheme::BORDER_STRONG, hover);
         if (isSelected) {
-            bg = UITheme::Mix(UITheme::BG_RAISED, UITheme::BG_HOVER, hover * 0.7f);
-            border = UITheme::Mix(UITheme::BORDER, UITheme::BORDER_STRONG, hover);
+            bg = UITheme::Mix(UITheme::BG_RAISED, profileAccent, 0.045f);
+            bg = UITheme::Mix(bg, UITheme::BG_HOVER, hover * 0.7f);
+            border = UITheme::Mix(UITheme::BORDER, profileAccent, 0.58f);
+            border = UITheme::Mix(border, UITheme::BORDER_STRONG, hover * 0.25f);
         }
         if (hover > 0.001f) {
             const D2D1_RECT_F rowRect(
@@ -380,8 +384,11 @@ void ProfileListView::Paint(Renderer& r, const RECT& rcBounds,
             r.FillRoundedRectGradient(avatarRect, 8.0f, 8.0f,
                                       Color(UITheme::Lighten(UITheme::BG_RAISED, 3)),
                                       Color(UITheme::Darken(UITheme::BG_RAISED, 3)));
-            r.DrawRoundedRectOutline(avatarRect, 8.0f, 8.0f, UITheme::BORDER_STRONG,
-                                     1.0f);
+            r.DrawRoundedRectOutline(
+                avatarRect, 8.0f, 8.0f,
+                UITheme::Mix(UITheme::BG_RAISED, profileAccent,
+                             isSelected ? 0.82f : 0.32f),
+                isSelected ? 1.5f : 1.0f);
             // Try to show the game's own executable icon; fall back to monogram.
             auto iconBmp = GetOrCreateIconBitmap(r, profile);
             if (iconBmp) {

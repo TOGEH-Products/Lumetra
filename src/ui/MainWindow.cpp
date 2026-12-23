@@ -179,6 +179,7 @@ MainWindow::MainWindow(ProfileManager& profileManager, DisplayManager& displayMa
     UITheme::SetTheme(static_cast<ThemeId>(std::clamp(m_preferences.themeId, 0, 1)));
 
     m_navSlide.speed = 17.0f;
+    m_detailEnterAnim.speed = 32.0f;
     m_navProfilesHover.speed = 18.0f;
     m_navMonitorHover.speed = 18.0f;
     m_navSettingsHover.speed = 18.0f;
@@ -260,9 +261,16 @@ MainWindow::MainWindow(ProfileManager& profileManager, DisplayManager& displayMa
     m_editorView.SetScalingSupportCallback([this](int width, int height) {
         return m_resolutionManager.SupportsScaling(width, height);
     });
+    m_editorView.SetIconChangingCallback([this]() {
+        // A cached bitmap can hold the old PNG open. Release it before the
+        // editor replaces or removes the override, and resample its accent.
+        UITheme::InvalidateProfileAccentCache();
+        m_listView.InvalidateIconCache();
+    });
     m_editorView.SetIconChangedCallback([this]() {
         // A custom icon was written (or cleared) on disk; drop the cached
-        // bitmaps so the list preview picks it up immediately.
+        // bitmaps and accent so the list and editor pick it up immediately.
+        UITheme::InvalidateProfileAccentCache();
         m_listView.InvalidateIconCache();
         Redraw();
     });
@@ -553,6 +561,15 @@ void MainWindow::SelectSection(Section section) {
     Redraw();
 }
 
+void MainWindow::BeginDetailTransition() {
+    if (Anim::enabled) {
+        m_detailEnterAnim.Set(0.0f);
+        m_detailEnterAnim.To(1.0f);
+    } else {
+        m_detailEnterAnim.Set(1.0f);
+    }
+}
+
 void MainWindow::SelectMonitor() {
     if (m_displayManager.IsPreviewActive()) {
         m_displayManager.CancelPreview();
@@ -560,6 +577,7 @@ void MainWindow::SelectMonitor() {
     m_selectedProfileId.clear();
     m_listView.SetSelectedId(L"");
     m_editorView.LoadProfile(m_profileManager.GetMonitorProfile());
+    BeginDetailTransition();
     const auto& monitorProfile = m_profileManager.GetMonitorProfile();
     m_editorView.SetScalingModesSupported(
         monitorProfile.resolutionProfile &&
@@ -589,6 +607,7 @@ void MainWindow::SelectProfile(const std::wstring& profileId) {
     m_listView.SetSelectedId(profileId);
     m_editorView.CloseIconManager();
     m_editorView.LoadProfile(*profile);
+    BeginDetailTransition();
     m_editorView.SetScalingModesSupported(
         profile->resolutionProfile &&
         m_resolutionManager.SupportsScaling(profile->resolutionProfile->width,
@@ -2488,6 +2507,45 @@ void MainWindow::PaintScreenshotToast(Renderer& r) {
     }
 }
 
+void MainWindow::PaintEditorWithTransition(Renderer& r, const RECT& rcDetail) {
+    const float progress = Anim::enabled ? m_detailEnterAnim.EasedSmooth() : 1.0f;
+    if (progress >= 0.999f || m_editorView.IsIconManagerOpen()) {
+        m_editorView.Paint(r, rcDetail);
+        return;
+    }
+
+    // Keep the list stationary while the detail editor enters with a short
+    // fade and slide. The outer clip prevents the moving pane from spilling.
+    UITheme::FillSolidRect(r, rcDetail, UITheme::BG_CANVAS);
+    ID2D1RenderTarget* target = r.GetTarget();
+    if (!target) {
+        m_editorView.Paint(r, rcDetail);
+        return;
+    }
+
+    const D2D1_RECT_F clip = D2D1::RectF(
+        static_cast<float>(rcDetail.left), static_cast<float>(rcDetail.top),
+        static_cast<float>(rcDetail.right), static_cast<float>(rcDetail.bottom));
+    target->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    D2D1_MATRIX_3X2_F previousTransform{};
+    target->GetTransform(&previousTransform);
+    const D2D1_RECT_F layerBounds = D2D1::RectF(
+        static_cast<float>(rcDetail.left) - 16.0f, static_cast<float>(rcDetail.top),
+        static_cast<float>(rcDetail.right) + 16.0f, static_cast<float>(rcDetail.bottom));
+    D2D1_LAYER_PARAMETERS layer = D2D1::LayerParameters(layerBounds, nullptr);
+    layer.opacity = progress;
+    target->PushLayer(layer, nullptr);
+
+    const float offsetX = (1.0f - progress) * 10.0f;
+    target->SetTransform(previousTransform *
+                         D2D1::Matrix3x2F::Translation(offsetX, 0.0f));
+    m_editorView.Paint(r, rcDetail);
+    target->SetTransform(previousTransform);
+    target->PopLayer();
+    target->PopAxisAlignedClip();
+}
+
 void MainWindow::PaintGameProfiles(Renderer& r, const RECT& /*rcBody*/) {
     RECT rcList = ListPaneRect();
     RECT rcDetail = DetailPaneRect();
@@ -2502,7 +2560,7 @@ void MainWindow::PaintGameProfiles(Renderer& r, const RECT& /*rcBody*/) {
 
     switch (m_detailMode) {
         case DetailMode::Editor:
-            m_editorView.Paint(r, rcDetail);
+            PaintEditorWithTransition(r, rcDetail);
             break;
         case DetailMode::AddApp:
             UITheme::FillSolidRect(r, rcDetail, UITheme::BG_CANVAS);
@@ -2517,7 +2575,7 @@ void MainWindow::PaintGameProfiles(Renderer& r, const RECT& /*rcBody*/) {
 
 void MainWindow::PaintMonitor(Renderer& r, const RECT& /*rcBody*/) {
     PaintTertiaryRail(r, ProfileTabRailRect());
-    m_editorView.Paint(r, MonitorEditorRect());
+    PaintEditorWithTransition(r, MonitorEditorRect());
 }
 
 void MainWindow::PaintSettings(Renderer& r, const RECT& rcBody) {
@@ -2567,6 +2625,7 @@ void MainWindow::StopAnimationTimer() {
 }
 
 bool MainWindow::HasActiveAnimations() const {
+    if (!m_detailEnterAnim.Settled()) return true;
     if (!m_navSlide.Settled() || !m_navMonitorHover.Settled() ||
         !m_navProfilesHover.Settled() || !m_navSettingsHover.Settled() ||
         !m_updateActionHover.Settled() || !m_pillHover.Settled() || !m_resetHover.Settled() ||
@@ -2598,6 +2657,7 @@ void MainWindow::TickAnimations() {
     m_lastAnimTick = now;
 
     m_navSlide.Advance(dt);
+    m_detailEnterAnim.Advance(dt);
     m_navMonitorHover.Advance(dt);
     m_navProfilesHover.Advance(dt);
     m_navSettingsHover.Advance(dt);

@@ -133,6 +133,7 @@ private:
     void PaintHeader(Renderer& r, const RECT& rcHeader);
     void PaintTertiaryRail(Renderer& r, const RECT& rcRail);
     void PaintGameProfiles(Renderer& r, const RECT& rcBody);
+    void PaintEditorWithTransition(Renderer& r, const RECT& rcDetail);
     void PaintMonitor(Renderer& r, const RECT& rcBody);
     void PaintSettings(Renderer& r, const RECT& rcBody);
     void PaintEmptyDetail(Renderer& r, const RECT& rcDetail);
@@ -176,6 +177,7 @@ private:
     void SelectSection(Section section);
     void SelectProfile(const std::wstring& profileId);
     void SelectMonitor();
+    void BeginDetailTransition();
     void BeginAddApp();
     void TogglePause();
     void ResetDisplay();
@@ -279,6 +281,7 @@ private:
     int m_hoverTertiaryTab = -1;
 
     Anim m_navSlide;
+    Anim m_detailEnterAnim;
     Anim m_navProfilesHover;
     Anim m_navMonitorHover;
     Anim m_navSettingsHover;

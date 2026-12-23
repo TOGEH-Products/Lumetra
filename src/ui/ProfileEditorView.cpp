@@ -95,6 +95,7 @@ ProfileEditorView::ProfileEditorView() {
     m_toggleHover.speed = 18.0f;
     m_nameHover.speed = 18.0f;
     m_avatarHover.speed = 18.0f;
+    m_heroGlowAnim.speed = 22.0f;
     m_iconResetHover.speed = 18.0f;
     m_resetHover.speed = 18.0f;
     m_saveHover.speed = 18.0f;
@@ -121,6 +122,8 @@ void ProfileEditorView::LoadProfile(const ColorProfile& profile) {
 
     m_toggleAnim.Set(profile.enabled ? 1.0f : 0.0f);
     m_dirtyAnim.Set(0.0f);
+    m_heroGlowAnim.Set(Anim::enabled ? 0.0f : 1.0f);
+    m_heroGlowAnim.To(1.0f);
     for (Anim& a : m_sliderHover) a.Set(0.0f);
     m_sliderPreviewPending = false;
     ResetHover();
@@ -547,13 +550,50 @@ void ProfileEditorView::DrawHero(Renderer& r, const RECT& rcBounds) {
     const bool isMonitor = m_editingProfile.isDefault || m_editingProfile.id == L"monitor";
 
     RECT rcAvatar = GetAvatarRect(rcBounds);
+    const COLORREF profileAccent = isMonitor ? UITheme::ACCENT
+                                              : UITheme::GetProfileAccent(m_editingProfile.id);
+    const float heroGlow = isMonitor ? 0.0f : m_heroGlowAnim.EasedSmooth();
+
+    if (!isMonitor && heroGlow > 0.001f) {
+        // Wash the hero's dark background behind the icon, toggle and text.
+        // The circle is clipped to the hero band so it stays a local accent.
+        const float heroWidth = std::max(1.0f,
+            static_cast<float>(content.right - content.left));
+        const float cx = static_cast<float>((content.left + content.right) / 2);
+        const float cy = static_cast<float>(rcBounds.top + 50);
+        const float radius = heroWidth * 0.62f;
+        if (ID2D1RenderTarget* target = r.GetTarget()) {
+            const D2D1_RECT_F heroClip = D2D1::RectF(
+                static_cast<float>(content.left), static_cast<float>(rcBounds.top),
+                static_cast<float>(content.right), static_cast<float>(rcBounds.top + 100));
+            target->PushAxisAlignedClip(heroClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            r.FillEllipseRadialGradient(
+                cx, cy, radius, radius, cx, cy,
+                Color(profileAccent, 0.12f * heroGlow), Color(profileAccent, 0.0f));
+            target->PopAxisAlignedClip();
+        }
+    }
 
     // Avatar background card
     if (isMonitor) {
         UITheme::DrawRoundedCard(r, rcAvatar, 14, UITheme::INVERSE, UITheme::INVERSE);
     } else {
-        UITheme::DrawElevatedCard(r, rcAvatar, 14, UITheme::BG_RAISED,
-                                  UITheme::BORDER_STRONG, 0.40f, 12.0f, 4.0f);
+        UITheme::DrawElevatedCard(
+            r, rcAvatar, 14, UITheme::Mix(UITheme::BG_RAISED, profileAccent, 0.055f),
+            UITheme::Mix(UITheme::BORDER_STRONG, profileAccent, 0.55f),
+            0.40f, 12.0f, 4.0f);
+
+        // A small, soft circular gradient in the middle of the hero tile. It
+        // sits above the card but below the icon, so it never washes out the
+        // whole pane. The channel fades in like a bulb switching on.
+        if (heroGlow > 0.001f) {
+            const float cx = static_cast<float>((rcAvatar.left + rcAvatar.right) / 2);
+            const float cy = static_cast<float>((rcAvatar.top + rcAvatar.bottom) / 2);
+            const float radius = AVATAR * 0.72f;
+            r.FillEllipseRadialGradient(
+                cx, cy, radius, radius, cx, cy,
+                Color(profileAccent, 0.20f * heroGlow), Color(profileAccent, 0.0f));
+        }
     }
 
     // Draw the actual icon content (custom image, bundled game art or monogram)
@@ -989,16 +1029,23 @@ void ProfileEditorView::ApplyIconManager() {
     const ProfileIconFit fit = m_iconManager.fit;
     const float offsetX = m_iconManager.offsetX;
     const float offsetY = m_iconManager.offsetY;
+    if (source.empty()) {
+        m_iconManager.message = L"Could not save the icon. Please try again.";
+        return;
+    }
+    if (m_onIconChanging) m_onIconChanging();
+    if (!WriteProfileIconFromImage(m_editingProfile.id, source, fit, offsetX,
+                                   offsetY)) {
+        m_iconManager.message = L"Could not save the icon. Please try again.";
+        return;
+    }
+
     m_iconManager.active = false;
     m_iconManager.dragging = false;
     m_iconManager.bitmap.Reset();
     m_iconManager.bitmapTarget = nullptr;
     m_iconManager.message.clear();
-    if (!source.empty() &&
-        WriteProfileIconFromImage(m_editingProfile.id, source, fit, offsetX,
-                                  offsetY)) {
-        if (m_onIconChanged) m_onIconChanged();
-    }
+    if (m_onIconChanged) m_onIconChanged();
 }
 
 void ProfileEditorView::CloseIconManager() {
@@ -1819,6 +1866,9 @@ bool ProfileEditorView::OnLButtonDown(POINT pt, const RECT& rcBounds) {
     if (!isMonitor && HasUserProfileIcon(m_editingProfile.id)) {
         RECT rcIconReset = GetResetIconRect(rcBounds);
         if (PtInRect(&rcIconReset, pt)) {
+            // Cached Direct2D bitmaps can keep the old PNG locked. Release
+            // them before attempting to delete or replace the override.
+            if (m_onIconChanging) m_onIconChanging();
             if (RemoveUserProfileIcon(m_editingProfile.id)) {
                 if (m_onIconChanged) m_onIconChanged();
             }
@@ -2099,6 +2149,7 @@ bool ProfileEditorView::TickAnimations(float dt) {
     active |= m_toggleHover.Advance(dt);
     active |= m_nameHover.Advance(dt);
     active |= m_avatarHover.Advance(dt);
+    active |= m_heroGlowAnim.Advance(dt);
     active |= m_iconResetHover.Advance(dt);
     active |= m_resetHover.Advance(dt);
     active |= m_saveHover.Advance(dt);
@@ -2112,7 +2163,8 @@ bool ProfileEditorView::HasActiveAnimations() const {
     if (m_draggingSlider != SliderId::None || m_sliderPreviewPending ||
         !m_toggleAnim.Settled() ||
         !m_toggleHover.Settled() || !m_nameHover.Settled() ||
-        !m_avatarHover.Settled() || !m_iconResetHover.Settled() ||
+        !m_avatarHover.Settled() || !m_heroGlowAnim.Settled() ||
+        !m_iconResetHover.Settled() ||
         !m_resetHover.Settled() || !m_saveHover.Settled() ||
         !m_compareHover.Settled() || !m_dirtyAnim.Settled()) {
         return true;
