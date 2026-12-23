@@ -2,9 +2,13 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 
 #include "ui/Renderer.h"
+#include "utilities/AppIcon.h"
 
 namespace prismshift {
 
@@ -204,6 +208,49 @@ struct UITheme {
         if (id == L"minecraft")    return RGB(180, 180, 180);
         if (id == L"gta5")         return RGB(210, 210, 210);
         return RGB(170, 170, 170);
+    }
+
+    using ProfileAccentCache = std::map<std::wstring, std::optional<COLORREF>>;
+    static ProfileAccentCache& GetProfileAccentCache() {
+        static ProfileAccentCache cache;
+        return cache;
+    }
+
+    // Icon changes clear this cache so both the list and editor immediately
+    // sample the new override or the reverted bundled artwork.
+    static void InvalidateProfileAccentCache() { GetProfileAccentCache().clear(); }
+
+    static COLORREF GetProfileAccent(const std::wstring& id) {
+        if (id.empty() || id == L"monitor") return ACCENT;
+
+        auto& cache = GetProfileAccentCache();
+        auto found = cache.find(id);
+        if (found == cache.end()) {
+            found = cache.emplace(id, GetProfileIconAccent(id)).first;
+        }
+        if (found->second) return *found->second;
+
+        // Fallback for profiles without usable artwork. Keep it stable across
+        // launches without storing presentation data in the profile file.
+        static constexpr COLORREF darkAccents[] = {
+            RGB(244, 178, 120), RGB(144, 190, 255), RGB(197, 164, 255),
+            RGB(130, 215, 180), RGB(244, 145, 165), RGB(135, 205, 220)
+        };
+        static constexpr COLORREF lightAccents[] = {
+            RGB(176, 102, 55), RGB(70, 105, 160), RGB(125, 90, 155),
+            RGB(60, 130, 90), RGB(170, 75, 95), RGB(40, 120, 135)
+        };
+
+        std::uint32_t hash = 2166136261u;
+        for (wchar_t ch : id) {
+            hash ^= static_cast<std::uint32_t>(ch);
+            hash *= 16777619u;
+        }
+        const bool dark = IsDark();
+        const COLORREF* colors = dark ? darkAccents : lightAccents;
+        const size_t count = dark ? sizeof(darkAccents) / sizeof(darkAccents[0])
+                                  : sizeof(lightAccents) / sizeof(lightAccents[0]);
+        return colors[hash % count];
     }
 
     static COLORREF Mix(COLORREF a, COLORREF b, float t) {

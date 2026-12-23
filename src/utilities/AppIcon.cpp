@@ -57,6 +57,31 @@ std::wstring UserIconDirectory(const std::wstring& profileId) {
     return std::wstring(appData) + L"\\Lumetra\\ProfileIcons\\" + profileId + L"\\";
 }
 
+bool EnsureDirectoryTree(std::wstring path) {
+    // CreateDirectoryW only creates one level at a time. Trim trailing
+    // separators (while preserving a drive root) before walking the parents.
+    while (path.size() > 1 && (path.back() == L'\\' || path.back() == L'/')) {
+        if (path.size() == 3 && path[1] == L':') break;
+        path.pop_back();
+    }
+    if (path.empty()) return false;
+
+    if (CreateDirectoryW(path.c_str(), nullptr)) return true;
+    const DWORD error = GetLastError();
+    if (error == ERROR_ALREADY_EXISTS) return true;
+    if (error != ERROR_PATH_NOT_FOUND) return false;
+
+    const size_t separator = path.find_last_of(L"\\/");
+    if (separator == std::wstring::npos || separator == 0) return false;
+    std::wstring parent = path.substr(0, separator);
+    if (parent.size() == 2 && parent[1] == L':') parent += L'\\';
+    if (parent.empty() || parent == path || !EnsureDirectoryTree(parent)) {
+        return false;
+    }
+    return CreateDirectoryW(path.c_str(), nullptr) != FALSE ||
+           GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
 } // namespace
 
 HICON LoadAppIcon() {
@@ -147,6 +172,167 @@ std::vector<std::wstring> ProfileIconCandidates(const std::wstring& profileId) {
     return paths;
 }
 
+namespace {
+
+std::optional<COLORREF> ExtractIconAccentFromFile(const std::wstring& filePath) {
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+        return std::nullopt;
+    }
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFilename(
+            filePath.c_str(), nullptr, GENERIC_READ,
+            WICDecodeMetadataCacheOnLoad, &decoder))) {
+        return std::nullopt;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame))) return std::nullopt;
+
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
+                                     WICBitmapDitherTypeNone, nullptr, 0.0,
+                                     WICBitmapPaletteTypeMedianCut))) {
+        return std::nullopt;
+    }
+
+    UINT width = 0;
+    UINT height = 0;
+    if (FAILED(converter->GetSize(&width, &height)) || width == 0 || height == 0) {
+        return std::nullopt;
+    }
+
+    // Sampling at 64 px is plenty for an accent and avoids scanning large
+    // source images on the first paint of a profile.
+    constexpr UINT kMaxSampleDimension = 64;
+    ComPtr<IWICBitmapSource> source = converter;
+    if (width > kMaxSampleDimension || height > kMaxSampleDimension) {
+        const double scale = std::min(
+            static_cast<double>(kMaxSampleDimension) / width,
+            static_cast<double>(kMaxSampleDimension) / height);
+        const UINT scaledWidth = std::max(1u, static_cast<UINT>(width * scale));
+        const UINT scaledHeight = std::max(1u, static_cast<UINT>(height * scale));
+        ComPtr<IWICBitmapScaler> scaler;
+        if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
+            FAILED(scaler->Initialize(converter.Get(), scaledWidth, scaledHeight,
+                                      WICBitmapInterpolationModeLinear))) {
+            return std::nullopt;
+        }
+        source = scaler;
+        width = scaledWidth;
+        height = scaledHeight;
+    }
+
+    const UINT stride = width * 4;
+    std::vector<BYTE> pixels(static_cast<std::size_t>(stride) * height);
+    if (FAILED(source->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()),
+                                  pixels.data()))) {
+        return std::nullopt;
+    }
+
+    struct ColorBin {
+        double weight = 0.0;
+        double r = 0.0;
+        double g = 0.0;
+        double b = 0.0;
+    };
+    std::vector<ColorBin> bins(4096); // 4 bits per channel
+
+    for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+            const BYTE* pixel = pixels.data() + static_cast<std::size_t>(y) * stride +
+                                static_cast<std::size_t>(x) * 4;
+            const UINT alpha = pixel[3];
+            if (alpha < 16) continue;
+
+            // WIC supplies premultiplied BGRA. Unpremultiply before binning so
+            // translucent edges do not become artificially dark.
+            const UINT b = pixel[0];
+            const UINT g = pixel[1];
+            const UINT r = pixel[2];
+            const UINT ur = alpha == 255 ? r : std::min(255u, (r * 255u + alpha / 2) / alpha);
+            const UINT ug = alpha == 255 ? g : std::min(255u, (g * 255u + alpha / 2) / alpha);
+            const UINT ub = alpha == 255 ? b : std::min(255u, (b * 255u + alpha / 2) / alpha);
+            const UINT maximum = std::max({ ur, ug, ub });
+            const UINT minimum = std::min({ ur, ug, ub });
+            const double saturation = static_cast<double>(maximum - minimum) / 255.0;
+            const double brightness = static_cast<double>(maximum) / 255.0;
+            // Saturated, visible colors win over large neutral backgrounds;
+            // neutral icons still get a useful accent through the fallback
+            // weight rather than being discarded.
+            const double backgroundPenalty =
+                (saturation < 0.12 && (brightness < 0.18 || brightness > 0.88)) ? 0.08 : 1.0;
+            const double weight = (static_cast<double>(alpha) / 255.0) *
+                                  (0.35 + saturation * 1.8 + brightness * 0.25) *
+                                  backgroundPenalty;
+            const std::size_t index = ((ur >> 4) << 8) | ((ug >> 4) << 4) | (ub >> 4);
+            ColorBin& bin = bins[index];
+            bin.weight += weight;
+            bin.r += ur * weight;
+            bin.g += ug * weight;
+            bin.b += ub * weight;
+        }
+    }
+
+    const auto binRange = [&bins](std::size_t index, double& maximum, double& minimum) {
+        const ColorBin& bin = bins[index];
+        if (bin.weight <= 0.0) {
+            maximum = minimum = 0.0;
+            return;
+        }
+        const double r = bin.r / bin.weight;
+        const double g = bin.g / bin.weight;
+        const double b = bin.b / bin.weight;
+        maximum = std::max({ r, g, b });
+        minimum = std::min({ r, g, b });
+    };
+
+    std::size_t best = 0;
+    std::size_t bestChromatic = bins.size();
+    double bestChromaticWeight = 0.0;
+    for (std::size_t i = 0; i < bins.size(); ++i) {
+        if (bins[i].weight > bins[best].weight) best = i;
+        double maximum = 0.0;
+        double minimum = 0.0;
+        binRange(i, maximum, minimum);
+        if (maximum >= 32.0 && maximum - minimum >= 24.0 &&
+            bins[i].weight > bestChromaticWeight) {
+            bestChromatic = i;
+            bestChromaticWeight = bins[i].weight;
+        }
+    }
+    if (bins[best].weight <= 0.0) return std::nullopt;
+
+    // If a neutral background or grayscale logo wins by area, prefer a strong
+    // colored mark when one exists. Pure monochrome icons keep their own color.
+    double maximum = 0.0;
+    double minimum = 0.0;
+    binRange(best, maximum, minimum);
+    const double saturation = (maximum - minimum) / 255.0;
+    const double brightness = maximum / 255.0;
+    if (bestChromatic < bins.size() && (saturation < 0.12 || brightness < 0.18)) {
+        best = bestChromatic;
+    }
+
+    const auto channel = [&bins, best](double ColorBin::*member) {
+        const int value = static_cast<int>(std::lround(
+            bins[best].*member / bins[best].weight));
+        return static_cast<BYTE>(std::clamp(value, 0, 255));
+    };
+    return RGB(channel(&ColorBin::r), channel(&ColorBin::g), channel(&ColorBin::b));
+}
+
+} // namespace
+
+std::optional<COLORREF> GetProfileIconAccent(const std::wstring& profileId) {
+    for (const std::wstring& path : ProfileIconCandidates(profileId)) {
+        if (const auto accent = ExtractIconAccentFromFile(path)) return accent;
+    }
+    return std::nullopt;
+}
+
 bool HasUserProfileIcon(const std::wstring& profileId) {
     const std::wstring dir = UserIconDirectory(profileId);
     if (dir.empty()) return false;
@@ -187,11 +373,7 @@ bool WriteProfileIconFromImage(const std::wstring& profileId,
 
     const int outSize = std::clamp(outSizePx, 16, 1024);
     const std::wstring destDir = UserIconDirectory(profileId);
-    if (destDir.empty()) return false;
-    if (!CreateDirectoryW(destDir.c_str(), nullptr) &&
-        GetLastError() != ERROR_ALREADY_EXISTS) {
-        return false;
-    }
+    if (destDir.empty() || !EnsureDirectoryTree(destDir)) return false;
 
     ComPtr<IWICImagingFactory> factory;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
@@ -313,40 +495,46 @@ bool WriteProfileIconFromImage(const std::wstring& profileId,
     const std::wstring tempPath = destPath + L".tmp";
     DeleteFileW(tempPath.c_str());
 
-    ComPtr<IWICStream> stream;
-    if (FAILED(factory->CreateStream(&stream)) ||
-        FAILED(stream->InitializeFromFilename(tempPath.c_str(), GENERIC_WRITE))) {
-        return false;
-    }
-    ComPtr<IWICBitmapEncoder> encoder;
-    if (FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
-        FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache))) {
+    // Keep the encoder and stream in a scope that ends before the temp file is
+    // renamed. WIC can retain the file handle through the encoder even after
+    // the local stream reference is reset, which otherwise makes MoveFileExW
+    // fail and leaves only icon.png.tmp behind.
+    const auto encodeTemp = [&]() -> bool {
+        ComPtr<IWICStream> stream;
+        if (FAILED(factory->CreateStream(&stream)) ||
+            FAILED(stream->InitializeFromFilename(tempPath.c_str(), GENERIC_WRITE))) {
+            return false;
+        }
+        ComPtr<IWICBitmapEncoder> encoder;
+        if (FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
+            FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache))) {
+            return false;
+        }
+        ComPtr<IWICBitmapFrameEncode> encoderFrame;
+        ComPtr<IPropertyBag2> properties;
+        WICPixelFormatGUID pixelFormat = GUID_WICPixelFormat32bppPBGRA;
+        return SUCCEEDED(encoder->CreateNewFrame(&encoderFrame, &properties)) &&
+               SUCCEEDED(encoderFrame->Initialize(properties.Get())) &&
+               SUCCEEDED(encoderFrame->SetSize(outSize, outSize)) &&
+               SUCCEEDED(encoderFrame->SetPixelFormat(&pixelFormat)) &&
+               SUCCEEDED(encoderFrame->WriteSource(canvas.Get(), nullptr)) &&
+               SUCCEEDED(encoderFrame->Commit()) && SUCCEEDED(encoder->Commit());
+    };
+    if (!encodeTemp()) {
         DeleteFileW(tempPath.c_str());
         return false;
     }
-    ComPtr<IWICBitmapFrameEncode> encoderFrame;
-    ComPtr<IPropertyBag2> properties;
-    WICPixelFormatGUID pixelFormat = GUID_WICPixelFormat32bppPBGRA;
-    if (FAILED(encoder->CreateNewFrame(&encoderFrame, &properties)) ||
-        FAILED(encoderFrame->Initialize(properties.Get())) ||
-        FAILED(encoderFrame->SetSize(outSize, outSize)) ||
-        FAILED(encoderFrame->SetPixelFormat(&pixelFormat)) ||
-        FAILED(encoderFrame->WriteSource(canvas.Get(), nullptr)) ||
-        FAILED(encoderFrame->Commit()) || FAILED(encoder->Commit())) {
-        DeleteFileW(tempPath.c_str());
-        return false;
-    }
-    stream.Reset();
 
-    // Replace any previous override so stale JPG copies do not linger.
-    for (const wchar_t* name : kIconFileNames) {
-        DeleteFileW((destDir + name).c_str());
-    }
+    // Replace the PNG directly so an existing override remains intact if the
+    // rename fails. Stale JPG copies are lower priority and can be removed
+    // after the new PNG is safely in place.
     if (!MoveFileExW(tempPath.c_str(), destPath.c_str(),
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tempPath.c_str());
         return false;
     }
+    DeleteFileW((destDir + L"icon.jpg").c_str());
+    DeleteFileW((destDir + L"icon.jpeg").c_str());
     return true;
 }
 

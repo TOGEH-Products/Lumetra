@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,11 @@ HICON ExtractExeIcon(const std::wstring& exePath, int desiredSizePx = 32);
 // the game art bundled next to the executable under ProfileIcons\{id}\.
 // Callers attempt each path in turn and use the first that loads.
 std::vector<std::wstring> ProfileIconCandidates(const std::wstring& profileId);
+
+// Returns a representative visible color from the first usable profile icon,
+// or std::nullopt when no icon can be sampled. The result is intended for UI
+// accents and is cached by the caller.
+std::optional<COLORREF> GetProfileIconAccent(const std::wstring& profileId);
 
 // How a user-supplied image is mapped onto the square profile icon.
 enum class ProfileIconFit {

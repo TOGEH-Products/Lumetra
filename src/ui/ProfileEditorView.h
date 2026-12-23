@@ -42,6 +42,12 @@ public:
         m_onHotkey = std::move(onHotkey);
     }
 
+    // Fired before a custom profile icon is replaced or removed so the shell
+    // can release cached bitmaps that may still hold the old file open.
+    void SetIconChangingCallback(ActionCallback callback) {
+        m_onIconChanging = std::move(callback);
+    }
+
     // Fired after a custom profile icon is applied or reset, so the shell can
     // refresh any cached icon bitmaps it holds.
     void SetIconChangedCallback(ActionCallback callback) {
@@ -225,6 +231,7 @@ private:
     PreviewCallback m_onPreview;
     CompareCallback m_onCompare;
     HotkeyCallback m_onHotkey;
+    ActionCallback m_onIconChanging;
     ActionCallback m_onIconChanged;
     ActionCallback m_onResolutionPicker;
     ActionCallback m_onScalingPicker;
@@ -254,6 +261,7 @@ private:
     Anim m_toggleHover;
     Anim m_nameHover;
     Anim m_avatarHover;
+    Anim m_heroGlowAnim;
     Anim m_iconResetHover;
     Anim m_resetHover;
     Anim m_saveHover;
