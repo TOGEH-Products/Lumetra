@@ -6,6 +6,8 @@ Notable user-facing changes are recorded here. This changelog does not replace r
 
 ## 0.3.1
 
+- Add **True Colors**: each game profile gets an accent color sampled from its icon, applied to the profile list, selected row, avatar tile, and editor hero glow; accents refresh when a custom icon is changed or reset.
+- Add a short fade-and-slide transition when opening a profile editor.
 - Add an in-app **Updates** section that checks the latest stable GitHub release and compares version names. Updates are never forced: you can keep browsing, but if you dismiss the notice repeatedly Lumetra quietly downloads and SHA-256-verifies the package and offers a one-click restart that swaps in the new build and relaunches.
 - Add a **Reset to Default** action so a customized game-profile icon or display setup can always be reverted.
 - Add an adaptive custom-icon manager: preview how an icon will be cropped or fitted (with the excluded area dimmed), choose Crop to square / Fit / Stretch on the right, and cancel before it is applied to the profile. The overlay follows both the Obsidian and Paper themes.

@@ -13,9 +13,11 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    # Only the tag build publishes; branch/PR runs stay read-only.
+    # The publish steps below only run for tags. GitHub Actions does not allow
+    # expressions in permissions, so the job requests content write here; the
+    # steps that can publish are guarded by the tag check.
     permissions:
-      contents: ${{ startsWith(github.ref, 'refs/tags/v') && 'write' || 'read' }}
+      contents: write
     steps:
       # actions/checkout v7.0.1, verified stable release:
       # https://github.com/actions/checkout/releases/tag/v7.0.1
@@ -51,7 +53,13 @@ jobs:
             Select-Object -First 1).FullName
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "Lumetra $tag" `
-              --notes "See CHANGELOG.md for the changes in this release."
+            $notesPath = "docs/release-notes/$tag.md"
+            if (Test-Path $notesPath) {
+              gh release create $tag --title "Version $($tag.TrimStart('v'))" `
+                --notes-file $notesPath
+            } else {
+              gh release create $tag --title "Lumetra $tag" `
+                --notes "See CHANGELOG.md for the changes in this release."
+            }
           }
           gh release upload $tag $asset --clobber
