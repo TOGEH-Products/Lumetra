@@ -54,11 +54,16 @@ jobs:
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
             $notesPath = "docs/release-notes/$tag.md"
+            $title = "Version $($tag.TrimStart('v'))"
             if (Test-Path $notesPath) {
-              gh release create $tag --title "Version $($tag.TrimStart('v'))" `
-                --notes-file $notesPath
+              $lines = Get-Content $notesPath
+              if ($lines.Count -ge 2 -and $lines[1].StartsWith('### ')) {
+                $subtitle = $lines[1].Substring(4).Trim()
+                if ($subtitle) { $title = "$title - $subtitle" }
+              }
+              gh release create $tag --title $title --notes-file $notesPath
             } else {
-              gh release create $tag --title "Lumetra $tag" `
+              gh release create $tag --title $title `
                 --notes "See CHANGELOG.md for the changes in this release."
             }
           }
