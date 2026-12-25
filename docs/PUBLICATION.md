@@ -29,5 +29,6 @@
 - Build a clean x64 Release configuration and run CTest.
 - Review the generated executable version metadata and the packaged file list.
 - Create stable release tag `v<version>`; the Windows CI workflow on that tag builds, packages `Lumetra-<version>-win-x64.zip`, and attaches it to the release. Verify GitHub exposes the asset's SHA-256 digest.
+- GitHub shows the author of a release as the account whose token created it. Store the owner's personal access token (Contents: Read and write on this repository only) as the repository secret `RELEASE_TOKEN`. If the secret is missing, the workflow falls back to `GITHUB_TOKEN` and the release is authored by `github-actions[bot]`.
 - The updater verifies the asset's SHA-256 digest and applies it only when the user clicks **Restart Now**. Until trusted publisher-signature verification is implemented and tested, note in the release notes that integrity is checked but the publisher is not yet authenticated, and recommend users verify packages from the official release page.
 - Publish release notes, supported Windows requirements, known limitations, and the exact asset/license notices.
