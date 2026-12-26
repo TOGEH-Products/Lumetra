@@ -1,0 +1,180 @@
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class UiNative {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")]
+    public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+}
+'@
+
+$repo = (Get-Location).Path
+$exe = Join-Path $repo 'build\Release\Lumetra.exe'
+$outDir = Join-Path $repo 'ui-shots'
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$logPath = Join-Path $outDir 'ui-check.log'
+Set-Content -Path $logPath -Value ''
+
+function Write-Log([string]$Message) {
+    Write-Host $Message
+    Add-Content -Path $logPath -Value $Message
+}
+
+$script:scale = 1.0
+$script:hwnd = [IntPtr]::Zero
+
+function Get-WindowRectValue {
+    $r = [UiNative+RECT]::new()
+    [UiNative]::GetWindowRect($script:hwnd, [ref]$r) | Out-Null
+    return $r
+}
+
+function Get-ClientRectValue {
+    $r = [UiNative+RECT]::new()
+    [UiNative]::GetClientRect($script:hwnd, [ref]$r) | Out-Null
+    return $r
+}
+
+function Save-Shot([string]$Name) {
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        $r = Get-WindowRectValue
+        $w = $r.Right - $r.Left
+        $h = $r.Bottom - $r.Top
+        $bmp = New-Object System.Drawing.Bitmap -ArgumentList $w, $h
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $hdc = $g.GetHdc()
+        $ok = [UiNative]::PrintWindow($script:hwnd, $hdc, 2)
+        $g.ReleaseHdc($hdc)
+        $g.Dispose()
+
+        $sum = 0
+        $count = 0
+        $stepX = [Math]::Max(1, [int]($w / 16))
+        $stepY = [Math]::Max(1, [int]($h / 16))
+        for ($x = 0; $x -lt $w; $x += $stepX) {
+            for ($y = 0; $y -lt $h; $y += $stepY) {
+                $c = $bmp.GetPixel($x, $y)
+                $sum += [int]$c.R + [int]$c.G + [int]$c.B
+                $count += 3
+            }
+        }
+        $avg = if ($count -gt 0) { [Math]::Round($sum / $count, 1) } else { 0 }
+        if ($avg -lt 2 -and $attempt -lt 2) {
+            $bmp.Dispose()
+            Start-Sleep -Milliseconds 800
+            continue
+        }
+        $path = Join-Path $outDir ($Name + '.png')
+        $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+        Write-Log ("shot {0} {1}x{2} printWindow={3} avg={4}" -f $Name, $w, $h, $ok, $avg)
+        return
+    }
+}
+
+function Click-Dip([double]$DipX, [double]$DipY) {
+    $px = [int][Math]::Round($DipX * $script:scale)
+    $py = [int][Math]::Round($DipY * $script:scale)
+    $lp = [IntPtr](($py -shl 16) -bor ($px -band 0xFFFF))
+    [UiNative]::PostMessage($script:hwnd, 0x0200, [IntPtr]::Zero, $lp) | Out-Null
+    Start-Sleep -Milliseconds 150
+    [UiNative]::PostMessage($script:hwnd, 0x0201, [IntPtr]1, $lp) | Out-Null
+    Start-Sleep -Milliseconds 80
+    [UiNative]::PostMessage($script:hwnd, 0x0202, [IntPtr]::Zero, $lp) | Out-Null
+    Start-Sleep -Milliseconds 1000
+    Write-Log ("click dip=({0},{1}) px=({2},{3})" -f $DipX, $DipY, $px, $py)
+}
+
+function Set-OuterSize([int]$W, [int]$H) {
+    $r = Get-WindowRectValue
+    [UiNative]::SetWindowPos($script:hwnd, [IntPtr]::Zero, $r.Left, $r.Top, $W, $H, 0x0004 -bor 0x0010) | Out-Null
+    Start-Sleep -Milliseconds 1200
+    $wr = Get-WindowRectValue
+    $cr = Get-ClientRectValue
+    Write-Log ("resize request={0}x{1} outer={2}x{3} client={4}x{5}" -f $W, $H, ($wr.Right - $wr.Left), ($wr.Bottom - $wr.Top), $cr.Right, $cr.Bottom)
+}
+
+$script:proc = $null
+try {
+    Get-Process -Name Lumetra -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $script:proc = Start-Process -FilePath $exe -WorkingDirectory $repo -PassThru
+
+    for ($i = 0; $i -lt 80; $i++) {
+        Start-Sleep -Milliseconds 500
+        $script:hwnd = [UiNative]::FindWindow('Lumetra_MainWindowClass', $null)
+        if ($script:hwnd -ne [IntPtr]::Zero) { break }
+    }
+    if ($script:hwnd -eq [IntPtr]::Zero) { throw 'Lumetra main window did not appear.' }
+
+    Start-Sleep -Seconds 3
+    [UiNative]::ShowWindow($script:hwnd, 9) | Out-Null
+    [UiNative]::SetForegroundWindow($script:hwnd) | Out-Null
+    Start-Sleep -Milliseconds 1000
+
+    $dpi = [UiNative]::GetDpiForWindow($script:hwnd)
+    if ($dpi -eq 0) { $dpi = 96 }
+    $script:scale = $dpi / 96.0
+    Write-Log ("dpi={0} scale={1}" -f $dpi, $script:scale)
+
+    $wr = Get-WindowRectValue
+    $cr = Get-ClientRectValue
+    $defaultOuterW = $wr.Right - $wr.Left
+    $defaultOuterH = $wr.Bottom - $wr.Top
+    Write-Log ("default outer={0}x{1} client={2}x{3} pos=({4},{5})" -f $defaultOuterW, $defaultOuterH, $cr.Right, $cr.Bottom, $wr.Left, $wr.Top)
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    Write-Log ("screen={0}x{1}" -f $screen.Width, $screen.Height)
+
+    $minOuterW = [int][Math]::Round(1020 * $script:scale)
+    $minOuterH = [int][Math]::Round(740 * $script:scale)
+
+    Save-Shot 'startup'
+
+    # Monitor -> Utilities tab.
+    Click-Dip 90 147
+    Click-Dip 250 408
+    Save-Shot 'monitor-default'
+    Set-OuterSize $minOuterW $minOuterH
+    Save-Shot 'monitor-min'
+    Set-OuterSize $defaultOuterW $defaultOuterH
+
+    # Game Profiles -> first library row (VALORANT) -> Utilities tab.
+    Click-Dip 90 195
+    Click-Dip 320 240
+    Click-Dip 530 408
+    Save-Shot 'game-default'
+    Set-OuterSize $minOuterW $minOuterH
+    Save-Shot 'game-min'
+    Set-OuterSize $defaultOuterW $defaultOuterH
+}
+catch {
+    Write-Log ("ERROR: " + $_.Exception.Message)
+    throw
+}
+finally {
+    if ($script:proc -and -not $script:proc.HasExited) {
+        Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue
+    }
+}
