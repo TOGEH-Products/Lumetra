@@ -41,6 +41,7 @@ void DisplayManager::Shutdown() {
         m_previewPreviousProfile.reset();
         m_previewActive = false;
         m_previewComparing = false;
+        m_previewHasAppliedState = false;
         m_identityResetActive = false;
         m_initialized = false;
         Logger::Info(L"DisplayManager shut down.");
@@ -105,14 +106,51 @@ bool DisplayManager::PreviewProfile(const ColorProfile& profile) {
         return false;
     }
 
-    if (!m_previewActive) {
+    const bool enteringPreview = !m_previewActive;
+    if (enteringPreview) {
         m_previewPreviousProfile = m_activeProfile ? *m_activeProfile : m_monitorProfile;
         m_previewActive = true;
         m_previewComparing = false;
+        m_previewHasAppliedState = false;
     }
 
     m_previewTargetProfile = profile;
-    return ApplyProfileInternal(profile);
+
+    // Interactive preview: reassert once when the preview starts, then only
+    // push the parts that actually changed. This keeps dragging responsive
+    // and avoids redundant fullscreen color-matrix updates on gamma sliders.
+    const GammaRamp& expectedRamp =
+        (profile.isDefault && profile.IsRampNeutral()) ? m_engine->GetDefaultRamp()
+                                                       : profile.ramp;
+    bool okRamp = true;
+    if (!m_previewHasAppliedState || expectedRamp != m_previewLastRamp) {
+        okRamp = enteringPreview || !m_previewHasAppliedState
+            ? m_engine->ReassertRamp(expectedRamp)
+            : m_engine->SetRamp(expectedRamp);
+        m_previewLastRamp = expectedRamp;
+    }
+
+    const bool colorChanged = !m_previewHasAppliedState ||
+        profile.saturation != m_previewLastSaturation ||
+        profile.vibrance != m_previewLastVibrance ||
+        profile.hue != m_previewLastHue;
+    bool okColor = true;
+    if (colorChanged) {
+        okColor = enteringPreview || !m_previewHasAppliedState
+            ? m_engine->ReassertColorEffect(profile.saturation, profile.vibrance, profile.hue)
+            : m_engine->SetColorEffect(profile.saturation, profile.vibrance, profile.hue);
+        m_previewLastSaturation = profile.saturation;
+        m_previewLastVibrance = profile.vibrance;
+        m_previewLastHue = profile.hue;
+    }
+    m_previewHasAppliedState = true;
+
+    if (okRamp || okColor) {
+        m_activeProfile = profile;
+        m_identityResetActive = false;
+        return true;
+    }
+    return false;
 }
 
 bool DisplayManager::TogglePreviewCompare() {
@@ -139,6 +177,7 @@ bool DisplayManager::CancelPreview() {
     m_previewPreviousProfile.reset();
     m_previewActive = false;
     m_previewComparing = false;
+    m_previewHasAppliedState = false;
     Logger::Info(L"DisplayManager canceled preview. Restored profile: [" + previous.name + L"]");
     return ApplyProfile(previous);
 }
@@ -147,6 +186,7 @@ void DisplayManager::CommitPreview() {
     m_previewPreviousProfile.reset();
     m_previewActive = false;
     m_previewComparing = false;
+    m_previewHasAppliedState = false;
     Logger::Info(L"DisplayManager committed preview configuration.");
 }
 

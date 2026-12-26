@@ -60,6 +60,21 @@ JsonValue ProfileToJson(const ColorProfile& cp) {
     obj[L"vibrance"] = JsonValue(cp.vibrance);
     obj[L"hue"] = JsonValue(cp.hue);
     obj[L"screenshotHotkey"] = JsonValue(cp.screenshotHotkey);
+    if (cp.screenshotsEnabledOverride) {
+        obj[L"screenshotsEnabled"] = JsonValue(*cp.screenshotsEnabledOverride);
+    }
+    if (cp.autoCopyScreenshotOverride) {
+        obj[L"autoCopyScreenshot"] = JsonValue(*cp.autoCopyScreenshotOverride);
+    }
+    if (cp.screenshotClickActionOverride) {
+        const wchar_t* action = L"open_image";
+        if (*cp.screenshotClickActionOverride == ScreenshotClickAction::OpenScreenshotsFolder) {
+            action = L"open_folder";
+        } else if (*cp.screenshotClickActionOverride == ScreenshotClickAction::CopyImage) {
+            action = L"copy_image";
+        }
+        obj[L"screenshotClickAction"] = JsonValue(action);
+    }
     if (cp.resolutionProfile) {
         std::map<std::wstring, JsonValue> resolution;
         resolution[L"width"] = JsonValue(cp.resolutionProfile->width);
@@ -98,6 +113,22 @@ std::optional<ColorProfile> ProfileFromJson(const JsonValue& item) {
     if (const auto* val = item.Get(L"vibrance")) cp.vibrance = val->AsInt(0);
     if (const auto* val = item.Get(L"hue")) cp.hue = val->AsInt(0);
     if (const auto* val = item.Get(L"screenshotHotkey")) cp.screenshotHotkey = val->AsString();
+    if (const auto* val = item.Get(L"screenshotsEnabled"); val && val->IsBool()) {
+        cp.screenshotsEnabledOverride = val->AsBool();
+    }
+    if (const auto* val = item.Get(L"autoCopyScreenshot"); val && val->IsBool()) {
+        cp.autoCopyScreenshotOverride = val->AsBool();
+    }
+    if (const auto* val = item.Get(L"screenshotClickAction"); val && val->IsString()) {
+        const std::wstring& action = val->AsString();
+        if (action == L"open_image") {
+            cp.screenshotClickActionOverride = ScreenshotClickAction::OpenImage;
+        } else if (action == L"open_folder") {
+            cp.screenshotClickActionOverride = ScreenshotClickAction::OpenScreenshotsFolder;
+        } else if (action == L"copy_image") {
+            cp.screenshotClickActionOverride = ScreenshotClickAction::CopyImage;
+        }
+    }
     if (const auto* resolution = item.Get(L"resolution"); resolution) {
         ResolutionProfile profile;
         const auto* width = resolution->Get(L"width");

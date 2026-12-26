@@ -65,6 +65,15 @@ private:
     bool m_previewActive = false;
     bool m_previewComparing = false;
     bool m_identityResetActive = false;
+
+    // Last state pushed through the live slider preview. The preview skips
+    // parts that did not change, so dragging a gamma slider never re-applies
+    // the fullscreen color matrix.
+    bool m_previewHasAppliedState = false;
+    GammaRamp m_previewLastRamp{};
+    double m_previewLastSaturation = 1.0;
+    int m_previewLastVibrance = 0;
+    int m_previewLastHue = 0;
     bool m_initialized = false;
 };
 

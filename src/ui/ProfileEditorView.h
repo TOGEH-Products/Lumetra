@@ -27,9 +27,18 @@ public:
         Display,
         Channels,
         Color,
-        ShortcutManager,
+        Utilities,
         Resolution
     };
+
+    // Rows in the Utilities tab that open a choice menu.
+    enum class UtilitiesControl {
+        ScreenshotsEnabled,
+        AutoCopyScreenshot,
+        ScreenshotClickAction
+    };
+
+    using UtilitiesMenuCallback = std::function<void(UtilitiesControl control)>;
 
     ProfileEditorView();
     ~ProfileEditorView() = default;
@@ -41,6 +50,20 @@ public:
         m_onCompare = std::move(onCompare);
         m_onHotkey = std::move(onHotkey);
     }
+
+    void SetUtilitiesMenuCallback(UtilitiesMenuCallback callback) {
+        m_onUtilitiesMenu = std::move(callback);
+    }
+
+    // Global Settings values shown next to "Don't override" rows in Utilities.
+    void SetGlobalScreenshotSettings(bool enabled, bool autoCopy,
+                                     ScreenshotClickAction clickAction);
+
+    // Profile-specific override setters used by the choice menus. Empty values
+    // clear the override so the global Settings value applies.
+    void SetScreenshotsEnabledOverride(std::optional<bool> value);
+    void SetAutoCopyScreenshotOverride(std::optional<bool> value);
+    void SetScreenshotClickActionOverride(std::optional<ScreenshotClickAction> value);
 
     // Fired before a custom profile icon is replaced or removed so the shell
     // can release cached bitmaps that may still hold the old file open.
@@ -159,8 +182,6 @@ private:
     [[nodiscard]] RECT GetResetBtnRect(const RECT& rcBounds) const;
     [[nodiscard]] RECT GetSaveBtnRect(const RECT& rcBounds) const;
     [[nodiscard]] RECT GetCompareBtnRect(const RECT& rcBounds) const;
-    [[nodiscard]] RECT GetHotkeyBtnRect(const RECT& rcBounds) const;
-    [[nodiscard]] RECT GetScreenshotHotkeyRect(const RECT& rcBounds) const;
     [[nodiscard]] bool CanCompare() const;
     [[nodiscard]] bool ShowCompare(const RECT& rcBounds) const;
 
@@ -169,6 +190,35 @@ private:
     void DrawFooter(Renderer& r, const RECT& rcBounds);
     bool ApplySliderValue(SliderId id, double newVal);
     void FlushPendingSliderPreview();
+
+    // ---- Utilities tab ----
+    enum class UtilityRowId {
+        ScreenshotHotkey,
+        ScreenshotsEnabled,
+        AutoCopyScreenshot,
+        ScreenshotClickAction
+    };
+
+    struct UtilityRowLayout {
+        UtilityRowId id = UtilityRowId::ScreenshotHotkey;
+        RECT rcRow{};
+        RECT rcControl{};
+        int animIndex = 0;
+        int titleLines = 1;
+        int descLines = 1;
+    };
+
+    struct UtilityLayout {
+        RECT rcLabel{};
+        RECT rcCard{};
+        std::vector<UtilityRowLayout> rows;
+    };
+
+    [[nodiscard]] UtilityLayout BuildUtilitiesLayout(const RECT& rcBounds) const;
+    [[nodiscard]] std::wstring UtilityTitle(UtilityRowId id) const;
+    [[nodiscard]] std::wstring UtilityDescription(UtilityRowId id) const;
+    [[nodiscard]] std::wstring UtilityValueLabel(UtilityRowId id) const;
+    [[nodiscard]] bool IsAutoCopyEffectivelyOn() const;
 
     // ---- Custom icon manager ----
     // A photo-editor style sheet: a grid preview with the kept region lit and
@@ -231,6 +281,7 @@ private:
     PreviewCallback m_onPreview;
     CompareCallback m_onCompare;
     HotkeyCallback m_onHotkey;
+    UtilitiesMenuCallback m_onUtilitiesMenu;
     ActionCallback m_onIconChanging;
     ActionCallback m_onIconChanged;
     ActionCallback m_onResolutionPicker;
@@ -241,6 +292,8 @@ private:
     SliderId m_draggingSlider = SliderId::None;
 
     int m_hoverSlider = -1;
+    int m_hoverUtilityRow = -1;
+    int m_hoverUtilityControl = -1;
     bool m_hoverToggle = false;
     bool m_hoverName = false;
     bool m_hoverAvatar = false;
@@ -256,7 +309,13 @@ private:
     std::vector<ResolutionProfile> m_availableResolutions;
     bool m_scalingModesSupported = false;
 
+    bool m_globalScreenshotsEnabled = true;
+    bool m_globalAutoCopy = true;
+    ScreenshotClickAction m_globalClickAction = ScreenshotClickAction::OpenImage;
+
     Anim m_sliderHover[3];
+    std::array<Anim, 4> m_utilityRowHover;
+    std::array<Anim, 4> m_utilityControlHover;
     Anim m_toggleAnim;
     Anim m_toggleHover;
     Anim m_nameHover;

@@ -67,6 +67,12 @@ constexpr UINT IDM_RESOLUTION_ASK = 3301;
 constexpr UINT IDM_RESOLUTION_OFF = 3302;
 constexpr UINT IDM_RESOLUTION_PRESET_BASE = 3400;
 constexpr UINT IDM_RESOLUTION_SCALE_BASE = 3500;
+constexpr UINT IDM_UTILITY_DEFAULT = 3600;
+constexpr UINT IDM_UTILITY_ON = 3601;
+constexpr UINT IDM_UTILITY_OFF = 3602;
+constexpr UINT IDM_UTILITY_OPEN_IMAGE = 3610;
+constexpr UINT IDM_UTILITY_OPEN_FOLDER = 3611;
+constexpr UINT IDM_UTILITY_COPY_IMAGE = 3612;
 
 constexpr DWORD DWMWA_WINDOW_CORNER_PREFERENCE_ATTR = 33;
 constexpr DWORD DWMWA_BORDER_COLOR_ATTR = 34;
@@ -219,6 +225,13 @@ MainWindow::MainWindow(ProfileManager& profileManager, DisplayManager& displayMa
                             screenshotManager.RegisterProfileHotkey(updated.id, hotkey);
                         }
                     }
+                    screenshotManager.SetProfileOverrides(
+                        updated.id,
+                        ScreenshotManager::ProfileOverrides{
+                            updated.screenshotsEnabledOverride,
+                            updated.autoCopyScreenshotOverride,
+                            updated.screenshotClickActionOverride
+                        });
                 }
                 const auto* active = m_displayManager.GetActiveProfile();
                 if (active && active->id == updated.id) {
@@ -261,6 +274,10 @@ MainWindow::MainWindow(ProfileManager& profileManager, DisplayManager& displayMa
     m_editorView.SetScalingSupportCallback([this](int width, int height) {
         return m_resolutionManager.SupportsScaling(width, height);
     });
+    m_editorView.SetUtilitiesMenuCallback(
+        [this](ProfileEditorView::UtilitiesControl control) {
+            ShowProfileUtilitiesMenu(control);
+        });
     m_editorView.SetIconChangingCallback([this]() {
         // A cached bitmap can hold the old PNG open. Release it before the
         // editor replaces or removes the override, and resample its accent.
@@ -335,6 +352,9 @@ MainWindow::MainWindow(ProfileManager& profileManager, DisplayManager& displayMa
         : m_preferences.screenshotsDirectory);
     m_settingsView.SetScreenshotGlobalHotkey(m_preferences.screenshotGlobalHotkey);
     m_settingsView.SetScreenshotClickAction(m_preferences.screenshotClickAction);
+    m_editorView.SetGlobalScreenshotSettings(m_preferences.screenshotsEnabled,
+                                             m_preferences.autoCopyScreenshot,
+                                             m_preferences.screenshotClickAction);
     m_settingsView.SetResolutionSwitchMode(m_preferences.resolutionSwitchMode);
     m_settingsView.SetVersion(LUMETRA_VERSION);
     m_settingsView.SetBackend(L"Win32 gamma ramp + DWM color matrix");
@@ -667,6 +687,12 @@ void MainWindow::ShowScreenshotToast(bool isError, const std::wstring& imagePath
     m_screenshotToastIsError = isError;
     m_screenshotToastImageCopied = imageCopied;
     m_screenshotToastImagePath = imagePath;
+    if (auto* app = Application::GetInstance()) {
+        m_screenshotToastClickAction =
+            app->GetScreenshotManager().ClickActionForActiveProfile();
+    } else {
+        m_screenshotToastClickAction = m_preferences.screenshotClickAction;
+    }
     if (!m_screenshotToastHwnd) {
         m_screenshotToastHwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -1641,6 +1667,10 @@ void MainWindow::OnSettingsToggle(SettingsView::ToggleId id, bool enabled) {
                 m_preferences.screenshotClickAction == ScreenshotClickAction::CopyImage) {
                 m_preferences.screenshotClickAction = ScreenshotClickAction::OpenImage;
                 m_settingsView.SetScreenshotClickAction(m_preferences.screenshotClickAction);
+                if (Application::GetInstance()) {
+                    Application::GetInstance()->GetScreenshotManager().SetClickAction(
+                        m_preferences.screenshotClickAction);
+                }
             }
             SavePreferences();
             if (Application::GetInstance()) {
@@ -1688,6 +1718,9 @@ void MainWindow::OnSettingsToggle(SettingsView::ToggleId id, bool enabled) {
             }
             break;
     }
+    m_editorView.SetGlobalScreenshotSettings(m_preferences.screenshotsEnabled,
+                                             m_preferences.autoCopyScreenshot,
+                                             m_preferences.screenshotClickAction);
     Redraw();
 }
 
@@ -2202,7 +2235,7 @@ void MainWindow::PaintTertiaryRail(Renderer& r, const RECT& rcRail) {
         { 0, L"Display", Icons::Monitor },
         { 1, L"RGB Gamma", Icons::Settings },
         { 2, L"Color", Icons::Color },
-        { 3, L"Shortcut", Icons::Keyboard },
+        { 3, L"Utilities", Icons::Utilities },
         { 4, L"Resolution", Icons::FullScreen },
     };
 
@@ -2449,11 +2482,11 @@ void MainWindow::PaintScreenshotToast(Renderer& r) {
     const std::wstring title = m_screenshotToastIsError ? L"Screenshot failed" : L"Screenshot saved";
     std::wstring body = L"Please try again.";
     if (!m_screenshotToastIsError) {
-        if (m_preferences.screenshotClickAction == ScreenshotClickAction::OpenScreenshotsFolder) {
+        if (m_screenshotToastClickAction == ScreenshotClickAction::OpenScreenshotsFolder) {
             body = m_screenshotToastImageCopied
                 ? L"Copied - click to open folder."
                 : L"Click to open screenshots folder.";
-        } else if (m_preferences.screenshotClickAction == ScreenshotClickAction::CopyImage) {
+        } else if (m_screenshotToastClickAction == ScreenshotClickAction::CopyImage) {
             body = m_screenshotToastImageCopied
                 ? L"Copied to clipboard."
                 : L"Click to copy image.";
@@ -2960,7 +2993,7 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             return 0;
         }
         if (uMsg == WM_LBUTTONUP && !m_screenshotToastImagePath.empty()) {
-            switch (m_preferences.screenshotClickAction) {
+            switch (m_screenshotToastClickAction) {
                 case ScreenshotClickAction::OpenImage: {
                     const HINSTANCE result = ShellExecuteW(
                         nullptr, L"open", m_screenshotToastImagePath.c_str(),
@@ -3674,7 +3707,105 @@ void MainWindow::ShowScreenshotClickActionMenu() {
     }
 
     m_settingsView.SetScreenshotClickAction(m_preferences.screenshotClickAction);
+    if (Application::GetInstance()) {
+        Application::GetInstance()->GetScreenshotManager().SetClickAction(
+            m_preferences.screenshotClickAction);
+    }
+    m_editorView.SetGlobalScreenshotSettings(m_preferences.screenshotsEnabled,
+                                             m_preferences.autoCopyScreenshot,
+                                             m_preferences.screenshotClickAction);
     SavePreferences();
+    Redraw();
+}
+
+void MainWindow::ShowProfileUtilitiesMenu(ProfileEditorView::UtilitiesControl control) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+
+    const ColorProfile& profile = m_editorView.GetEditingProfile();
+    const bool autoCopyOn =
+        profile.autoCopyScreenshotOverride.value_or(m_preferences.autoCopyScreenshot);
+
+    if (control == ProfileEditorView::UtilitiesControl::ScreenshotClickAction) {
+        const auto action = profile.screenshotClickActionOverride;
+        AppendMenuW(menu, MF_STRING | (action ? 0 : MF_CHECKED),
+                    IDM_UTILITY_DEFAULT, L"Don't override");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        const auto addAction = [&](ScreenshotClickAction value, UINT id,
+                                   const wchar_t* label) {
+            UINT flags = MF_STRING | (action == value ? MF_CHECKED : 0);
+            if (autoCopyOn && value == ScreenshotClickAction::CopyImage) {
+                flags |= MF_GRAYED;
+            }
+            AppendMenuW(menu, flags, id, label);
+        };
+        addAction(ScreenshotClickAction::OpenImage, IDM_UTILITY_OPEN_IMAGE,
+                  L"Open the image");
+        addAction(ScreenshotClickAction::OpenScreenshotsFolder, IDM_UTILITY_OPEN_FOLDER,
+                  L"Open screenshots folder");
+        addAction(ScreenshotClickAction::CopyImage, IDM_UTILITY_COPY_IMAGE,
+                  L"Copy image");
+    } else {
+        const bool isAutoCopy =
+            control == ProfileEditorView::UtilitiesControl::AutoCopyScreenshot;
+        const std::optional<bool> value = isAutoCopy
+            ? profile.autoCopyScreenshotOverride
+            : profile.screenshotsEnabledOverride;
+        AppendMenuW(menu, MF_STRING | (value ? 0 : MF_CHECKED),
+                    IDM_UTILITY_DEFAULT, L"Don't override");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | (value && *value ? MF_CHECKED : 0),
+                    IDM_UTILITY_ON, L"On");
+        AppendMenuW(menu, MF_STRING | (value && !*value ? MF_CHECKED : 0),
+                    IDM_UTILITY_OFF, L"Off");
+    }
+
+    POINT screenPoint{};
+    if (!GetCursorPos(&screenPoint)) {
+        DestroyMenu(menu);
+        return;
+    }
+    SetForegroundWindow(m_hwnd);
+    const UINT command = TrackPopupMenu(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPoint.x, screenPoint.y,
+        0, m_hwnd, nullptr);
+    DestroyMenu(menu);
+    if (command == 0) return;
+
+    if (control == ProfileEditorView::UtilitiesControl::ScreenshotClickAction) {
+        switch (command) {
+            case IDM_UTILITY_DEFAULT:
+                m_editorView.SetScreenshotClickActionOverride(std::nullopt);
+                break;
+            case IDM_UTILITY_OPEN_IMAGE:
+                m_editorView.SetScreenshotClickActionOverride(
+                    ScreenshotClickAction::OpenImage);
+                break;
+            case IDM_UTILITY_OPEN_FOLDER:
+                m_editorView.SetScreenshotClickActionOverride(
+                    ScreenshotClickAction::OpenScreenshotsFolder);
+                break;
+            case IDM_UTILITY_COPY_IMAGE:
+                m_editorView.SetScreenshotClickActionOverride(
+                    ScreenshotClickAction::CopyImage);
+                break;
+            default:
+                return;
+        }
+    } else {
+        std::optional<bool> chosen;
+        switch (command) {
+            case IDM_UTILITY_DEFAULT: chosen = std::nullopt; break;
+            case IDM_UTILITY_ON: chosen = true; break;
+            case IDM_UTILITY_OFF: chosen = false; break;
+            default: return;
+        }
+        if (control == ProfileEditorView::UtilitiesControl::AutoCopyScreenshot) {
+            m_editorView.SetAutoCopyScreenshotOverride(chosen);
+        } else {
+            m_editorView.SetScreenshotsEnabledOverride(chosen);
+        }
+    }
     Redraw();
 }
 

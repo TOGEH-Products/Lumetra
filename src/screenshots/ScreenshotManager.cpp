@@ -144,6 +144,43 @@ void ScreenshotManager::SetActiveProfile(const std::wstring& profileId, const st
     }
 }
 
+void ScreenshotManager::SetProfileOverrides(const std::wstring& profileId,
+                                            const ProfileOverrides& overrides) {
+    if (profileId.empty()) return;
+    if (!overrides.enabled && !overrides.autoCopy && !overrides.clickAction) {
+        m_profileOverrides.erase(profileId);
+    } else {
+        m_profileOverrides[profileId] = overrides;
+    }
+}
+
+const ScreenshotManager::ProfileOverrides* ScreenshotManager::ActiveOverrides() const {
+    if (m_activeProfileId.empty()) return nullptr;
+    const auto it = m_profileOverrides.find(m_activeProfileId);
+    return it != m_profileOverrides.end() ? &it->second : nullptr;
+}
+
+bool ScreenshotManager::IsEnabledForActiveProfile() const {
+    const ProfileOverrides* overrides = ActiveOverrides();
+    return (overrides && overrides->enabled) ? *overrides->enabled : m_settings.enabled;
+}
+
+bool ScreenshotManager::AutoCopyForActiveProfile() const {
+    const ProfileOverrides* overrides = ActiveOverrides();
+    return (overrides && overrides->autoCopy) ? *overrides->autoCopy : m_settings.autoCopy;
+}
+
+ScreenshotClickAction ScreenshotManager::ClickActionForActiveProfile() const {
+    const ProfileOverrides* overrides = ActiveOverrides();
+    ScreenshotClickAction action =
+        (overrides && overrides->clickAction) ? *overrides->clickAction
+                                               : m_settings.clickAction;
+    if (AutoCopyForActiveProfile() && action == ScreenshotClickAction::CopyImage) {
+        action = ScreenshotClickAction::OpenImage;
+    }
+    return action;
+}
+
 void ScreenshotManager::RegisterProfileHotkey(const std::wstring& profileId, const HotkeyDefinition& hotkey) {
     if (!hotkey.IsValid()) {
         Logger::Warn(L"[ScreenshotManager] Invalid hotkey definition for profile: " + profileId);
@@ -161,9 +198,6 @@ void ScreenshotManager::TryRegisterProfileHotkey(
     const std::wstring& profileId,
     const HotkeyDefinition& hotkey
 ) {
-    if (!m_settings.enabled) {
-        return;
-    }
     if (m_settings.globalHotkey.IsValid() && hotkey == m_settings.globalHotkey) {
         Logger::Info(L"[ScreenshotManager] Profile uses the global screenshot hotkey: " +
                      profileId);
@@ -191,8 +225,8 @@ void ScreenshotManager::RefreshProfileHotkeys() {
 }
 
 void ScreenshotManager::CaptureScreenshot(ScreenshotCapture::CaptureMode mode) {
-    if (!m_settings.enabled) {
-        Logger::Info(L"[ScreenshotManager] Screenshot capture is disabled");
+    if (!IsEnabledForActiveProfile()) {
+        Logger::Info(L"[ScreenshotManager] Screenshot capture is disabled for the active profile");
         return;
     }
 
@@ -215,7 +249,7 @@ void ScreenshotManager::CaptureScreenshot(ScreenshotCapture::CaptureMode mode) {
 
     if (result.success) {
         Logger::Info(L"[ScreenshotManager] Screenshot saved: " + result.filePath);
-        const bool imageCopied = m_settings.autoCopy &&
+        const bool imageCopied = AutoCopyForActiveProfile() &&
             ScreenshotCapture::CopyImageToClipboard(result.filePath, m_clipboardOwner);
         if (imageCopied) {
             Logger::Info(L"[ScreenshotManager] Screenshot copied to clipboard");
@@ -257,8 +291,10 @@ void ScreenshotManager::RefreshGlobalHotkey() {
         m_globalHotkeyId = -1;
     }
 
-    // Register new global hotkey if enabled and valid
-    if (m_settings.enabled && m_settings.globalHotkey.IsValid()) {
+    // Register the global hotkey whenever it is valid. Whether a capture is
+    // allowed is decided at trigger time, because a profile can override the
+    // global enable setting.
+    if (m_settings.globalHotkey.IsValid()) {
         HotkeyDefinition def = m_settings.globalHotkey;
         def.profileId = L""; // Empty = global
 

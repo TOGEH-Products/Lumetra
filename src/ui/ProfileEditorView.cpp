@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cwctype>
 #include <iomanip>
+#include <iterator>
 #include <numeric>
 #include <sstream>
 
@@ -28,6 +29,14 @@ constexpr int RESOLUTION_PRESET_LIMIT = 6;
 constexpr int RESOLUTION_GRID_COLUMNS = 3;
 constexpr int STRETCHED_SUGGESTION_TOP = 274;
 constexpr int SCALING_SECTION_TOP = 340;
+constexpr int UTIL_LABEL_H = 16;
+constexpr int UTIL_LABEL_GAP = 10;
+constexpr int UTIL_CARD_PAD = 4;
+constexpr int UTIL_ROW_PAD_X = 16;
+constexpr int UTIL_ROW_TOP = 12;
+constexpr int UTIL_ROW_GAP = 3;
+constexpr int UTIL_CONTROL_H = 32;
+constexpr int UTIL_CONTROL_MAX_W = 168;
 
 struct StretchedSuggestion {
     int width;
@@ -87,10 +96,40 @@ std::wstring Fixed2(double value) {
 std::wstring SignedInt(int value, const wchar_t* suffix = L"") {
     return (value > 0 ? L"+" : L"") + std::to_wstring(value) + suffix;
 }
+
+std::wstring ClickActionLabel(ScreenshotClickAction action, bool compact) {
+    switch (action) {
+        case ScreenshotClickAction::OpenScreenshotsFolder:
+            return compact ? L"Open folder" : L"Open screenshots folder";
+        case ScreenshotClickAction::CopyImage:
+            return L"Copy image";
+        default:
+            return compact ? L"Open image" : L"Open the image";
+    }
+}
+
+void DrawUtilityDropdown(Renderer& r, const RECT& rc, const std::wstring& label,
+                         float hover) {
+    const COLORREF bg = UITheme::Mix(UITheme::BG_INPUT, UITheme::BG_INPUT_HOVER, hover);
+    const COLORREF border = UITheme::Mix(UITheme::BORDER, UITheme::BORDER_STRONG, hover);
+    UITheme::DrawPill(r, rc, bg, border);
+    TextStyle style = Typography::Button();
+    style.sizeDip = 11.0f;
+    r.DrawText(label, style,
+               static_cast<float>(rc.left + 12), static_cast<float>(rc.top),
+               static_cast<float>(rc.right - rc.left - 44),
+               static_cast<float>(rc.bottom - rc.top),
+               UITheme::TEXT_PRIMARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+               DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+    const RECT rcChevron = { rc.right - 26, rc.top + 9, rc.right - 8, rc.bottom - 9 };
+    Icons::Draw(r, Icons::ChevronDown, rcChevron, 10, UITheme::TEXT_TERTIARY);
+}
 } // namespace
 
 ProfileEditorView::ProfileEditorView() {
     for (Anim& a : m_sliderHover) a.speed = 20.0f;
+    for (Anim& a : m_utilityRowHover) a.speed = 20.0f;
+    for (Anim& a : m_utilityControlHover) a.speed = 20.0f;
     m_toggleAnim.speed = 17.0f;
     m_toggleHover.speed = 18.0f;
     m_nameHover.speed = 18.0f;
@@ -125,6 +164,8 @@ void ProfileEditorView::LoadProfile(const ColorProfile& profile) {
     m_heroGlowAnim.Set(Anim::enabled ? 0.0f : 1.0f);
     m_heroGlowAnim.To(1.0f);
     for (Anim& a : m_sliderHover) a.Set(0.0f);
+    for (Anim& a : m_utilityRowHover) a.Set(0.0f);
+    for (Anim& a : m_utilityControlHover) a.Set(0.0f);
     m_sliderPreviewPending = false;
     ResetHover();
 }
@@ -180,6 +221,9 @@ bool ProfileEditorView::IsDirty() const {
     return m_editingProfile.name != m_originalProfile.name ||
            m_editingProfile.enabled != m_originalProfile.enabled ||
            m_editingProfile.screenshotHotkey != m_originalProfile.screenshotHotkey ||
+           m_editingProfile.screenshotsEnabledOverride != m_originalProfile.screenshotsEnabledOverride ||
+           m_editingProfile.autoCopyScreenshotOverride != m_originalProfile.autoCopyScreenshotOverride ||
+           m_editingProfile.screenshotClickActionOverride != m_originalProfile.screenshotClickActionOverride ||
            m_editingProfile.resolutionProfile != m_originalProfile.resolutionProfile ||
            !nearly(m_editingProfile.brightness, m_originalProfile.brightness) ||
            !nearly(m_editingProfile.contrast, m_originalProfile.contrast) ||
@@ -204,6 +248,8 @@ bool ProfileEditorView::Save() {
 
 void ProfileEditorView::ResetHover() {
     m_hoverSlider = -1;
+    m_hoverUtilityRow = -1;
+    m_hoverUtilityControl = -1;
     m_hoverToggle = false;
     m_hoverName = false;
     m_hoverAvatar = false;
@@ -214,6 +260,8 @@ void ProfileEditorView::ResetHover() {
     m_hoverHotkey = false;
 
     for (Anim& a : m_sliderHover) a.To(0.0f);
+    for (Anim& a : m_utilityRowHover) a.To(0.0f);
+    for (Anim& a : m_utilityControlHover) a.To(0.0f);
     m_toggleHover.To(0.0f);
     m_nameHover.To(0.0f);
     m_avatarHover.To(0.0f);
@@ -280,7 +328,8 @@ RECT ProfileEditorView::GetResetIconRect(const RECT& rcBounds) const {
 RECT ProfileEditorView::GetNameRect(const RECT& rcBounds) const {
     RECT content = GetContentRect(rcBounds);
     const int left = content.left + AVATAR + 16;
-    const int right = content.right - 190;
+    // Leave room for the ENABLED label and toggle on the right.
+    const int right = content.right - 116;
     return RECT{ left, rcBounds.top + HERO_TOP + 2, right,
                  rcBounds.top + HERO_TOP + 32 };
 }
@@ -303,22 +352,6 @@ RECT ProfileEditorView::GetCompareBtnRect(const RECT& rcBounds) const {
     const int w = 156;
     const int left = reset.right + (save.left - reset.right - w) / 2;
     return RECT{ left, rcBounds.bottom - 66, left + w, rcBounds.bottom - 28 };
-}
-
-RECT ProfileEditorView::GetHotkeyBtnRect(const RECT& rcBounds) const {
-    RECT reset = GetResetBtnRect(rcBounds);
-    const int gap = 12;
-    const int w = 140;
-    return RECT{ reset.right + gap, rcBounds.bottom - 66,
-                 reset.right + gap + w, rcBounds.bottom - 28 };
-}
-
-RECT ProfileEditorView::GetScreenshotHotkeyRect(const RECT& rcBounds) const {
-    RECT reset = GetResetBtnRect(rcBounds);
-    const int gap = 12;
-    const int w = 180; // Wider for the hotkey capture component
-    return RECT{ reset.right + gap, rcBounds.bottom - 66,
-                 reset.right + gap + w, rcBounds.bottom - 28 };
 }
 
 bool ProfileEditorView::ShowCompare(const RECT& rcBounds) const {
@@ -345,7 +378,7 @@ ProfileEditorView::GetActiveSliders(size_t& count) const {
             sliders = { SliderId::Saturation, SliderId::Vibrance, SliderId::Hue };
             count = sliders.size();
             break;
-        case EditorTab::ShortcutManager:
+        case EditorTab::Utilities:
         case EditorTab::Resolution:
             break;
         default:
@@ -543,6 +576,160 @@ void ProfileEditorView::FlushPendingSliderPreview() {
     if (!m_sliderPreviewPending) return;
     m_sliderPreviewPending = false;
     if (m_onPreview) m_onPreview(m_editingProfile);
+}
+
+void ProfileEditorView::SetGlobalScreenshotSettings(bool enabled, bool autoCopy,
+                                                    ScreenshotClickAction clickAction) {
+    m_globalScreenshotsEnabled = enabled;
+    m_globalAutoCopy = autoCopy;
+    if (autoCopy && clickAction == ScreenshotClickAction::CopyImage) {
+        clickAction = ScreenshotClickAction::OpenImage;
+    }
+    m_globalClickAction = clickAction;
+}
+
+bool ProfileEditorView::IsAutoCopyEffectivelyOn() const {
+    return m_editingProfile.autoCopyScreenshotOverride.value_or(m_globalAutoCopy);
+}
+
+void ProfileEditorView::SetScreenshotsEnabledOverride(std::optional<bool> value) {
+    m_editingProfile.screenshotsEnabledOverride = value;
+}
+
+void ProfileEditorView::SetAutoCopyScreenshotOverride(std::optional<bool> value) {
+    m_editingProfile.autoCopyScreenshotOverride = value;
+    if (IsAutoCopyEffectivelyOn() &&
+        m_editingProfile.screenshotClickActionOverride == ScreenshotClickAction::CopyImage) {
+        m_editingProfile.screenshotClickActionOverride = ScreenshotClickAction::OpenImage;
+    }
+}
+
+void ProfileEditorView::SetScreenshotClickActionOverride(
+    std::optional<ScreenshotClickAction> value) {
+    if (value == ScreenshotClickAction::CopyImage && IsAutoCopyEffectivelyOn()) {
+        return;
+    }
+    m_editingProfile.screenshotClickActionOverride = value;
+}
+
+std::wstring ProfileEditorView::UtilityTitle(UtilityRowId id) const {
+    switch (id) {
+        case UtilityRowId::ScreenshotHotkey:
+            return L"Screenshot hotkey";
+        case UtilityRowId::ScreenshotsEnabled:
+            return L"Enable screenshots";
+        case UtilityRowId::AutoCopyScreenshot:
+            return L"Auto-copy screenshot";
+        case UtilityRowId::ScreenshotClickAction:
+            return L"When clicking notification";
+    }
+    return L"";
+}
+
+std::wstring ProfileEditorView::UtilityDescription(UtilityRowId id) const {
+    switch (id) {
+        case UtilityRowId::ScreenshotHotkey:
+            return L"Optional shortcut for this profile.";
+        case UtilityRowId::ScreenshotsEnabled:
+            if (!m_editingProfile.screenshotsEnabledOverride) {
+                return std::wstring(L"Uses the global setting (") +
+                       (m_globalScreenshotsEnabled ? L"On" : L"Off") + L").";
+            }
+            return L"Take screenshots while this profile is active.";
+        case UtilityRowId::AutoCopyScreenshot:
+            if (!m_editingProfile.autoCopyScreenshotOverride) {
+                return std::wstring(L"Uses the global setting (") +
+                       (m_globalAutoCopy ? L"On" : L"Off") + L").";
+            }
+            return L"Copy each captured image to the clipboard.";
+        case UtilityRowId::ScreenshotClickAction:
+            if (!m_editingProfile.screenshotClickActionOverride) {
+                return L"Uses the global setting (" +
+                       ClickActionLabel(m_globalClickAction, false) + L").";
+            }
+            return L"Choose what clicking the notification does.";
+    }
+    return L"";
+}
+
+std::wstring ProfileEditorView::UtilityValueLabel(UtilityRowId id) const {
+    switch (id) {
+        case UtilityRowId::ScreenshotsEnabled:
+            if (!m_editingProfile.screenshotsEnabledOverride) return L"Don't override";
+            return *m_editingProfile.screenshotsEnabledOverride ? L"On" : L"Off";
+        case UtilityRowId::AutoCopyScreenshot:
+            if (!m_editingProfile.autoCopyScreenshotOverride) return L"Don't override";
+            return *m_editingProfile.autoCopyScreenshotOverride ? L"On" : L"Off";
+        case UtilityRowId::ScreenshotClickAction:
+            if (!m_editingProfile.screenshotClickActionOverride) return L"Don't override";
+            return ClickActionLabel(*m_editingProfile.screenshotClickActionOverride, true);
+        case UtilityRowId::ScreenshotHotkey:
+            break;
+    }
+    return L"";
+}
+
+ProfileEditorView::UtilityLayout ProfileEditorView::BuildUtilitiesLayout(
+    const RECT& rcBounds) const {
+    UtilityLayout layout;
+    const RECT content = GetContentRect(rcBounds);
+    int y = rcBounds.top + CARD_TOP;
+    layout.rcLabel = RECT{ content.left + 4, y, content.right, y + UTIL_LABEL_H };
+    y += UTIL_LABEL_H + UTIL_LABEL_GAP;
+
+    const int rowWidth = content.right - content.left;
+    const int controlW = std::clamp(rowWidth - 2 * UTIL_ROW_PAD_X - 120, 132,
+                                    UTIL_CONTROL_MAX_W);
+    const int textW = std::max(80, rowWidth - 2 * UTIL_ROW_PAD_X - controlW - 14);
+
+    const auto estimateLines = [](const std::wstring& text, int width, float charWidth) {
+        const int charsPerLine =
+            std::max(1, static_cast<int>(static_cast<float>(width) / charWidth));
+        return std::max(1, static_cast<int>(
+            (text.size() + static_cast<size_t>(charsPerLine) - 1) /
+            static_cast<size_t>(charsPerLine)));
+    };
+
+    const UtilityRowId ids[] = {
+        UtilityRowId::ScreenshotHotkey,
+        UtilityRowId::ScreenshotsEnabled,
+        UtilityRowId::AutoCopyScreenshot,
+        UtilityRowId::ScreenshotClickAction
+    };
+
+    int totalRowsHeight = 0;
+    std::vector<int> rowHeights;
+    rowHeights.reserve(std::size(ids));
+    for (UtilityRowId id : ids) {
+        const int titleLines = std::min(2, estimateLines(UtilityTitle(id), textW, 7.4f));
+        const int descLines = std::min(3, estimateLines(UtilityDescription(id), textW, 6.2f));
+        const int contentHeight =
+            UTIL_ROW_TOP + titleLines * 18 + UTIL_ROW_GAP + descLines * 15 + 12;
+        const int height = std::max(contentHeight, UTIL_ROW_TOP + UTIL_CONTROL_H + 12);
+        rowHeights.push_back(height);
+        totalRowsHeight += height;
+    }
+
+    const int cardHeight = UTIL_CARD_PAD * 2 + totalRowsHeight;
+    layout.rcCard = RECT{ content.left, y, content.right, y + cardHeight };
+
+    int rowTop = y + UTIL_CARD_PAD;
+    for (size_t i = 0; i < std::size(ids); ++i) {
+        const int titleLines = std::min(2, estimateLines(UtilityTitle(ids[i]), textW, 7.4f));
+        const int descLines = std::min(3, estimateLines(UtilityDescription(ids[i]), textW, 6.2f));
+        UtilityRowLayout row;
+        row.id = ids[i];
+        row.animIndex = static_cast<int>(i);
+        row.titleLines = titleLines;
+        row.descLines = descLines;
+        row.rcRow = RECT{ content.left, rowTop, content.right, rowTop + rowHeights[i] };
+        const int controlTop = rowTop + UTIL_ROW_TOP;
+        row.rcControl = RECT{ content.right - UTIL_ROW_PAD_X - controlW, controlTop,
+                              content.right - UTIL_ROW_PAD_X, controlTop + UTIL_CONTROL_H };
+        layout.rows.push_back(row);
+        rowTop += rowHeights[i];
+    }
+    return layout;
 }
 
 void ProfileEditorView::DrawHero(Renderer& r, const RECT& rcBounds) {
@@ -766,10 +953,13 @@ void ProfileEditorView::DrawHero(Renderer& r, const RECT& rcBounds) {
         subtitle = L"No target executable";
     }
 
-    r.DrawText(subtitle.c_str(), Typography::Muted(),
+    TextStyle subtitleStyle = Typography::Muted();
+    subtitleStyle.trim = true;
+    r.DrawText(subtitle.c_str(), subtitleStyle,
                static_cast<float>(rcName.left), static_cast<float>(rcName.bottom + 4),
-               static_cast<float>((content.right - 150) - rcName.left), 20.0f,
-               UITheme::TEXT_TERTIARY);
+               static_cast<float>(std::max(1, content.right - rcName.left)), 18.0f,
+               UITheme::TEXT_TERTIARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+               DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
 
     // Enabled control / global badge.
     if (isMonitor) {
@@ -1272,41 +1462,68 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
     for (int i = 0; i < 3; ++i) {
         m_sliderHover[static_cast<size_t>(i)].Towards(m_hoverSlider == i);
     }
+    for (size_t i = 0; i < m_utilityRowHover.size(); ++i) {
+        m_utilityRowHover[i].Towards(m_hoverUtilityRow == static_cast<int>(i));
+        m_utilityControlHover[i].Towards(m_hoverUtilityControl == static_cast<int>(i));
+    }
 
     DrawHero(r, rcBounds);
-    if (m_activeTab == EditorTab::ShortcutManager) {
-        RECT card = GetCardRect(rcBounds);
-        UITheme::DrawElevatedCard(r, card, 14, UITheme::BG_SURFACE, UITheme::BORDER,
-                                   0.40f, 16.0f, 6.0f);
-
-        UITheme::DrawEyebrow(r, L"SCREENSHOT HOTKEY",
-                             RECT{ card.left + 20, card.top + 16,
-                                   card.right - 20, card.top + 30 },
+    if (m_activeTab == EditorTab::Utilities) {
+        const UtilityLayout layout = BuildUtilitiesLayout(rcBounds);
+        UITheme::DrawEyebrow(r, L"SCREENSHOTS", layout.rcLabel,
                              UITheme::TEXT_TERTIARY, 9, FW_SEMIBOLD, 1.0f);
+        UITheme::DrawElevatedCard(r, layout.rcCard, 14, UITheme::BG_SURFACE,
+                                   UITheme::BORDER, 0.40f, 16.0f, 6.0f);
 
-        TextStyle descStyle = Typography::Muted();
-        r.DrawText(L"Set a keyboard shortcut to take screenshots of the active window",
-                   descStyle,
-                   static_cast<float>(card.left + 20), static_cast<float>(card.top + 40),
-                   static_cast<float>(card.right - card.left - 40), 20.0f,
-                   UITheme::TEXT_SECONDARY);
+        for (size_t i = 0; i < layout.rows.size(); ++i) {
+            const UtilityRowLayout& row = layout.rows[i];
+            const float rowHover = m_utilityRowHover[i].Eased();
+            const float controlHover = m_utilityControlHover[i].Eased();
 
-        const int hotkeyW = 240;
-        const int hotkeyH = 44;
-        const int hotkeyCx = (card.left + card.right) / 2;
-        const int hotkeyCy = card.top + 100;
-        RECT rcHotkey = { hotkeyCx - hotkeyW / 2, hotkeyCy - hotkeyH / 2,
-                          hotkeyCx + hotkeyW / 2, hotkeyCy + hotkeyH / 2 };
-        m_screenshotHotkeyCapture.Paint(r, rcHotkey, m_hoverHotkey);
+            if (rowHover > 0.01f) {
+                const RECT rcHover = { row.rcRow.left + 6, row.rcRow.top + 2,
+                                       row.rcRow.right - 6, row.rcRow.bottom - 2 };
+                const COLORREF hoverFill =
+                    UITheme::Mix(UITheme::BG_SURFACE, UITheme::BG_RAISED, rowHover);
+                UITheme::DrawRoundedCard(r, rcHover, 9, hoverFill, hoverFill);
+            }
 
-        TextStyle hintStyle = Typography::SmallMono();
-        hintStyle.sizeDip = 10.0f;
-        r.DrawText(L"Click to set \u00B7 Supports Ctrl, Alt, Shift, Win combinations",
-                   hintStyle,
-                   static_cast<float>(card.left + 20), static_cast<float>(hotkeyCy + 36),
-                   static_cast<float>(card.right - card.left - 40), 16.0f,
-                   UITheme::TEXT_TERTIARY,
-                   DWRITE_TEXT_ALIGNMENT_CENTER);
+            const int textLeft = row.rcRow.left + UTIL_ROW_PAD_X;
+            const int textWidth = std::max(1, row.rcControl.left - 14 - textLeft);
+            const int titleTop = row.rcRow.top + UTIL_ROW_TOP;
+            const int titleHeight = row.titleLines * 18;
+
+            TextStyle titleStyle = Typography::Body();
+            titleStyle.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+            titleStyle.wordWrap = true;
+            r.DrawText(UtilityTitle(row.id), titleStyle,
+                       static_cast<float>(textLeft), static_cast<float>(titleTop),
+                       static_cast<float>(textWidth), static_cast<float>(titleHeight),
+                       UITheme::TEXT_PRIMARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+                       DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
+            TextStyle descStyle = Typography::Muted();
+            descStyle.wordWrap = true;
+            r.DrawText(UtilityDescription(row.id), descStyle,
+                       static_cast<float>(textLeft),
+                       static_cast<float>(titleTop + titleHeight + UTIL_ROW_GAP),
+                       static_cast<float>(textWidth),
+                       static_cast<float>(row.descLines * 15),
+                       UITheme::TEXT_TERTIARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+                       DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
+            if (row.id == UtilityRowId::ScreenshotHotkey) {
+                m_screenshotHotkeyCapture.Paint(r, row.rcControl, m_hoverHotkey);
+            } else {
+                DrawUtilityDropdown(r, row.rcControl, UtilityValueLabel(row.id), controlHover);
+            }
+
+            if (i + 1 < layout.rows.size()) {
+                UITheme::DrawHLine(r, row.rcRow.left + UTIL_ROW_PAD_X,
+                                   row.rcRow.right - UTIL_ROW_PAD_X,
+                                   row.rcRow.bottom - 1, UITheme::DIVIDER);
+            }
+        }
     } else if (m_activeTab == EditorTab::Resolution) {
         RECT card = GetCardRect(rcBounds);
         UITheme::DrawElevatedCard(r, card, 14, UITheme::BG_SURFACE, UITheme::BORDER,
@@ -1327,13 +1544,16 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
             r, isMonitorProfile ? L"MONITOR RESOLUTION" : L"GAME RESOLUTION",
             RECT{ left, card.top + 16, actionButton.left - 12, card.top + 30 },
             UITheme::TEXT_TERTIARY, 9, FW_SEMIBOLD, 1.0f);
+        TextStyle resolutionSubtitle = Typography::Muted();
+        resolutionSubtitle.trim = true;
         r.DrawText(isMonitorProfile
                        ? L"Choose a temporary mode for your desktop and unmanaged apps"
                        : L"Choose a temporary display mode for this game",
-                   Typography::Muted(), static_cast<float>(left),
+                   resolutionSubtitle, static_cast<float>(left),
                    static_cast<float>(card.top + 37),
-                   static_cast<float>(actionButton.left - left - 12), 18.0f,
-                   UITheme::TEXT_SECONDARY);
+                   static_cast<float>(std::max(1, actionButton.left - left - 12)), 16.0f,
+                   UITheme::TEXT_SECONDARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
 
         UITheme::DrawRoundedCard(
             r, RECT{ left, card.top + 60, right, card.top + 151 }, 10,
@@ -1348,10 +1568,17 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
                    static_cast<float>(left + 14), static_cast<float>(card.top + 69),
                    280.0f, 14.0f, UITheme::TEXT_TERTIARY);
         TextStyle resolutionValue = Typography::Numeric();
-        resolutionValue.sizeDip = hasResolution ? 25.0f : 20.0f;
+        const float valueMaxWidth = static_cast<float>(std::max(40, right - left - 190));
+        float valueSize = hasResolution ? 25.0f : 20.0f;
+        resolutionValue.sizeDip = valueSize;
+        while (valueSize > 14.0f &&
+               r.MeasureText(resolutionText, resolutionValue) > valueMaxWidth) {
+            valueSize -= 1.0f;
+            resolutionValue.sizeDip = valueSize;
+        }
         r.DrawText(resolutionText, resolutionValue,
                    static_cast<float>(left + 14), static_cast<float>(card.top + 85),
-                   static_cast<float>(right - left - 190), 34.0f,
+                   valueMaxWidth, 34.0f,
                    hasResolution ? UITheme::TEXT_PRIMARY : UITheme::TEXT_SECONDARY);
         std::wstring aspectText;
         if (hasResolution) {
@@ -1369,10 +1596,13 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
         } else {
             aspectText = L"Select a supported mode below";
         }
-        r.DrawText(aspectText, Typography::Muted(),
+        TextStyle aspectStyle = Typography::Muted();
+        aspectStyle.trim = true;
+        r.DrawText(aspectText, aspectStyle,
                    static_cast<float>(left + 14), static_cast<float>(card.top + 121),
-                   static_cast<float>(right - left - 190), 16.0f,
-                   UITheme::TEXT_TERTIARY);
+                   valueMaxWidth, 16.0f,
+                   UITheme::TEXT_TERTIARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
 
         const RECT previewFrame{ right - 154, card.top + 68,
                                  right - 14, card.top + 137 };
@@ -1488,13 +1718,18 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
                        static_cast<float>(left),
                        static_cast<float>(card.top + STRETCHED_SUGGESTION_TOP),
                        220.0f, 18.0f, UITheme::TEXT_PRIMARY);
-            TextStyle suggestionHint = Typography::Muted();
-            suggestionHint.sizeDip = 10.0f;
-            r.DrawText(L"Common 4:3 choices for a wider, stretched image",
-                       suggestionHint, static_cast<float>(left + 220),
-                       static_cast<float>(card.top + STRETCHED_SUGGESTION_TOP + 1),
-                       static_cast<float>(right - left - 220), 16.0f,
-                       UITheme::TEXT_TERTIARY);
+            const int suggestionHintWidth = right - left - 220;
+            if (suggestionHintWidth >= 140) {
+                TextStyle suggestionHint = Typography::Muted();
+                suggestionHint.sizeDip = 10.0f;
+                suggestionHint.trim = true;
+                r.DrawText(L"Common 4:3 choices for a wider, stretched image",
+                           suggestionHint, static_cast<float>(left + 220),
+                           static_cast<float>(card.top + STRETCHED_SUGGESTION_TOP + 1),
+                           static_cast<float>(suggestionHintWidth), 16.0f,
+                           UITheme::TEXT_TERTIARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+                           DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+            }
             const int gap = 8;
             const int tileWidth = (right - left - gap * 2) / 3;
             for (size_t i = 0; i < supportedSuggestions.size(); ++i) {
@@ -1611,10 +1846,12 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
         }
         TextStyle hintStyle = Typography::Muted();
         hintStyle.sizeDip = 10.0f;
+        hintStyle.trim = true;
         r.DrawText(hint, hintStyle,
                    static_cast<float>(left), static_cast<float>(card.top + 414),
-                   static_cast<float>(right - left), 24.0f,
-                   UITheme::TEXT_TERTIARY);
+                   static_cast<float>(right - left), 18.0f,
+                   UITheme::TEXT_TERTIARY, DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     } else {
         // Color and gamma controls remain editable even when live color-matrix
         // effects are unsupported; unsupported effects are not previewed.
@@ -1714,12 +1951,18 @@ bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
             if (width <= 0) return false;
             double ratio = static_cast<double>(pt.x - sl.rcTrack.left) / width;
             ratio = std::clamp(ratio, 0.0, 1.0);
-            return ApplySliderValue(
+            const bool changed = ApplySliderValue(
                 sl.id, sl.minVal + ratio * (sl.maxVal - sl.minVal));
+            // Push the new value to the display right away so the live preview
+            // follows the thumb with no timer-tick delay.
+            if (changed) FlushPendingSliderPreview();
+            return changed;
         }
     }
 
     const int prevSlider = m_hoverSlider;
+    const int prevUtilityRow = m_hoverUtilityRow;
+    const int prevUtilityControl = m_hoverUtilityControl;
     const bool prevToggle = m_hoverToggle;
     const bool prevName = m_hoverName;
     const bool prevAvatar = m_hoverAvatar;
@@ -1730,6 +1973,8 @@ bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
     const bool prevHotkey = m_hoverHotkey;
 
     m_hoverSlider = -1;
+    m_hoverUtilityRow = -1;
+    m_hoverUtilityControl = -1;
     m_hoverToggle = false;
     m_hoverName = false;
     m_hoverAvatar = false;
@@ -1764,16 +2009,20 @@ bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
     RECT rcSave = GetSaveBtnRect(rcBounds);
     m_hoverSave = PtInRect(&rcSave, pt) != FALSE;
 
-    // Hotkey hover - only in Shortcut Manager tab
-    if (m_activeTab == EditorTab::ShortcutManager && !isMonitor) {
-        RECT card = GetCardRect(rcBounds);
-        const int hotkeyW = 240;
-        const int hotkeyH = 44;
-        const int hotkeyCx = (card.left + card.right) / 2;
-        const int hotkeyCy = card.top + 100;
-        RECT rcHotkey = { hotkeyCx - hotkeyW / 2, hotkeyCy - hotkeyH / 2,
-                          hotkeyCx + hotkeyW / 2, hotkeyCy + hotkeyH / 2 };
-        m_hoverHotkey = PtInRect(&rcHotkey, pt) != FALSE;
+    // Utilities rows work for the monitor profile and every game profile.
+    if (m_activeTab == EditorTab::Utilities) {
+        const UtilityLayout layout = BuildUtilitiesLayout(rcBounds);
+        for (const UtilityRowLayout& row : layout.rows) {
+            if (!PtInRect(&row.rcRow, pt)) continue;
+            m_hoverUtilityRow = row.animIndex;
+            if (PtInRect(&row.rcControl, pt)) {
+                m_hoverUtilityControl = row.animIndex;
+                if (row.id == UtilityRowId::ScreenshotHotkey) {
+                    m_hoverHotkey = true;
+                }
+            }
+            break;
+        }
     }
 
     if (ShowCompare(rcBounds)) {
@@ -1792,10 +2041,12 @@ bool ProfileEditorView::OnMouseMove(POINT pt, const RECT& rcBounds) {
     }
 
     return m_hoverSlider != prevSlider ||
+           m_hoverUtilityRow != prevUtilityRow ||
+           m_hoverUtilityControl != prevUtilityControl ||
            m_hoverToggle != prevToggle || m_hoverName != prevName ||
            m_hoverAvatar != prevAvatar ||
-           m_hoverIconReset != prevIconReset ||
-           m_hoverReset != prevReset || m_hoverSave != prevSave ||
+           m_hoverIconReset != prevIconReset || m_hoverReset != prevReset ||
+           m_hoverSave != prevSave ||
            m_hoverCompare != prevCompare || m_hoverHotkey != prevHotkey;
 }
 
@@ -1838,21 +2089,20 @@ bool ProfileEditorView::OnLButtonDown(POINT pt, const RECT& rcBounds) {
         return true;
     }
 
-    // If listening for hotkey and clicked outside, cancel listening
+    // If listening for hotkey and clicked outside its field, cancel listening.
     if (m_screenshotHotkeyCapture.IsListening()) {
-        if (m_activeTab == EditorTab::ShortcutManager) {
-            RECT card = GetCardRect(rcBounds);
-            const int hotkeyW = 240;
-            const int hotkeyH = 44;
-            const int hotkeyCx = (card.left + card.right) / 2;
-            const int hotkeyCy = card.top + 100;
-            RECT rcHotkey = { hotkeyCx - hotkeyW / 2, hotkeyCy - hotkeyH / 2,
-                              hotkeyCx + hotkeyW / 2, hotkeyCy + hotkeyH / 2 };
-            if (!PtInRect(&rcHotkey, pt)) {
-                m_screenshotHotkeyCapture.CancelListen();
-                return true;
+        bool onHotkeyField = false;
+        if (m_activeTab == EditorTab::Utilities) {
+            const UtilityLayout layout = BuildUtilitiesLayout(rcBounds);
+            for (const UtilityRowLayout& row : layout.rows) {
+                if (row.id == UtilityRowId::ScreenshotHotkey &&
+                    PtInRect(&row.rcControl, pt)) {
+                    onHotkeyField = true;
+                    break;
+                }
             }
-        } else {
+        }
+        if (!onHotkeyField) {
             m_screenshotHotkeyCapture.CancelListen();
             return true;
         }
@@ -2027,19 +2277,31 @@ bool ProfileEditorView::OnLButtonDown(POINT pt, const RECT& rcBounds) {
         return Save();
     }
 
-    // Hotkey button click in the Shortcut Manager tab.
-    if (m_activeTab == EditorTab::ShortcutManager) {
-        RECT card = GetCardRect(rcBounds);
-        const int hotkeyW = 240;
-        const int hotkeyH = 44;
-        const int hotkeyCx = (card.left + card.right) / 2;
-        const int hotkeyCy = card.top + 100;
-        RECT rcHotkey = { hotkeyCx - hotkeyW / 2, hotkeyCy - hotkeyH / 2,
-                          hotkeyCx + hotkeyW / 2, hotkeyCy + hotkeyH / 2 };
-        if (PtInRect(&rcHotkey, pt)) {
-            // Start listening for hotkey input
-            m_screenshotHotkeyCapture.BeginListen();
-            return true;
+    // Utilities tab: hotkey capture and per-profile screenshot options.
+    if (m_activeTab == EditorTab::Utilities) {
+        const UtilityLayout layout = BuildUtilitiesLayout(rcBounds);
+        for (const UtilityRowLayout& row : layout.rows) {
+            if (!PtInRect(&row.rcControl, pt)) continue;
+            switch (row.id) {
+                case UtilityRowId::ScreenshotHotkey:
+                    m_screenshotHotkeyCapture.BeginListen();
+                    return true;
+                case UtilityRowId::ScreenshotsEnabled:
+                    if (m_onUtilitiesMenu) {
+                        m_onUtilitiesMenu(UtilitiesControl::ScreenshotsEnabled);
+                    }
+                    return true;
+                case UtilityRowId::AutoCopyScreenshot:
+                    if (m_onUtilitiesMenu) {
+                        m_onUtilitiesMenu(UtilitiesControl::AutoCopyScreenshot);
+                    }
+                    return true;
+                case UtilityRowId::ScreenshotClickAction:
+                    if (m_onUtilitiesMenu) {
+                        m_onUtilitiesMenu(UtilitiesControl::ScreenshotClickAction);
+                    }
+                    return true;
+            }
         }
     }
 
@@ -2145,6 +2407,8 @@ bool ProfileEditorView::IsListeningForHotkey() const {
 bool ProfileEditorView::TickAnimations(float dt) {
     bool active = false;
     for (Anim& a : m_sliderHover) active |= a.Advance(dt);
+    for (Anim& a : m_utilityRowHover) active |= a.Advance(dt);
+    for (Anim& a : m_utilityControlHover) active |= a.Advance(dt);
     active |= m_toggleAnim.Advance(dt);
     active |= m_toggleHover.Advance(dt);
     active |= m_nameHover.Advance(dt);
@@ -2170,6 +2434,10 @@ bool ProfileEditorView::HasActiveAnimations() const {
         return true;
     }
     for (const Anim& a : m_sliderHover)
+        if (!a.Settled()) return true;
+    for (const Anim& a : m_utilityRowHover)
+        if (!a.Settled()) return true;
+    for (const Anim& a : m_utilityControlHover)
         if (!a.Settled()) return true;
     return false;
 }

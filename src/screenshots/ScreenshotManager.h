@@ -3,8 +3,10 @@
 #include "screenshots/ScreenshotCapture.h"
 #include "screenshots/HotkeyManager.h"
 #include "utilities/NonCopyable.h"
+#include "utilities/Preferences.h"
 #include <windows.h>
 #include <map>
+#include <optional>
 #include <string>
 #include <functional>
 
@@ -22,7 +24,16 @@ public:
         std::wstring screenshotsDirectory;
         bool enabled = true;
         bool autoCopy = true;
+        ScreenshotClickAction clickAction = ScreenshotClickAction::OpenImage;
         HotkeyDefinition globalHotkey;
+    };
+
+    // Options a single profile can override. Empty values fall back to the
+    // global Settings.
+    struct ProfileOverrides {
+        std::optional<bool> enabled;
+        std::optional<bool> autoCopy;
+        std::optional<ScreenshotClickAction> clickAction;
     };
 
     ScreenshotManager();
@@ -35,7 +46,14 @@ public:
     // Settings management
     void SetSettings(const Settings& settings);
     void SetAutoCopyEnabled(bool enabled) { m_settings.autoCopy = enabled; }
+    void SetClickAction(ScreenshotClickAction action) { m_settings.clickAction = action; }
     [[nodiscard]] const Settings& GetSettings() const { return m_settings; }
+
+    // Per-profile overrides. The active profile is set by SetActiveProfile.
+    void SetProfileOverrides(const std::wstring& profileId, const ProfileOverrides& overrides);
+    [[nodiscard]] bool IsEnabledForActiveProfile() const;
+    [[nodiscard]] bool AutoCopyForActiveProfile() const;
+    [[nodiscard]] ScreenshotClickAction ClickActionForActiveProfile() const;
 
     void SetNotificationCallback(NotificationCallback cb) { m_onNotification = std::move(cb); }
 
@@ -65,10 +83,12 @@ private:
                                   const HotkeyDefinition& hotkey);
     std::wstring GetSubdirectoryForCurrentProfile() const;
     std::wstring SanitizeDirectoryName(const std::wstring& name) const;
+    [[nodiscard]] const ProfileOverrides* ActiveOverrides() const;
 
     ScreenshotCapture m_capture;
     HotkeyManager m_hotkeyManager;
     Settings m_settings;
+    std::map<std::wstring, ProfileOverrides> m_profileOverrides;
     std::map<std::wstring, HotkeyDefinition> m_profileHotkeys;
 
     std::wstring m_activeProfileId;

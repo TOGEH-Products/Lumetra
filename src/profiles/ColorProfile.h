@@ -1,6 +1,7 @@
 #pragma once
 
 #include "display/GammaRamp.h"
+#include "utilities/Preferences.h"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -54,6 +55,12 @@ struct ColorProfile {
     // Screenshot hotkey (empty/invalid = no hotkey for this profile)
     std::wstring screenshotHotkey; // e.g., "F12", "Ctrl+Shift+S"
 
+    // Per-profile screenshot options. An empty value means "Don't override":
+    // the global value from Settings applies for this profile.
+    std::optional<bool> screenshotsEnabledOverride;
+    std::optional<bool> autoCopyScreenshotOverride;
+    std::optional<ScreenshotClickAction> screenshotClickActionOverride;
+
     // Optional temporary display mode for a game or the monitor fallback profile.
     std::optional<ResolutionProfile> resolutionProfile;
 
@@ -73,7 +80,10 @@ struct ColorProfile {
                finiteInRange(saturation, 0.0, 2.0) &&
                vibrance >= -100 && vibrance <= 100 &&
                hue >= -180 && hue <= 180 &&
-               (!resolutionProfile || resolutionProfile->IsValid());
+               (!resolutionProfile || resolutionProfile->IsValid()) &&
+               (!screenshotClickActionOverride ||
+                (*screenshotClickActionOverride >= ScreenshotClickAction::OpenImage &&
+                 *screenshotClickActionOverride <= ScreenshotClickAction::CopyImage));
     }
 
     void ClampToSupportedRanges() {

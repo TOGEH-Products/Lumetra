@@ -187,6 +187,7 @@ private:
     void OnBrowseScreenshotsFolder();
     void OnSetScreenshotHotkey(const std::wstring& currentHotkey);
     void ShowScreenshotClickActionMenu();
+    void ShowProfileUtilitiesMenu(ProfileEditorView::UtilitiesControl control);
     void ShowResolutionModeMenu();
     void ShowResolutionPickerMenu();
     void ShowResolutionScalingMenu();
@@ -301,6 +302,7 @@ private:
     Anim m_screenshotToastAnim;
     bool m_screenshotToastIsError = false;
     bool m_screenshotToastImageCopied = false;
+    ScreenshotClickAction m_screenshotToastClickAction = ScreenshotClickAction::OpenImage;
     std::wstring m_screenshotToastImagePath;
     RECT m_screenshotToastTargetRect{};
     ULONGLONG m_lastScreenshotToastTick = 0;

@@ -42,6 +42,7 @@ constexpr wchar_t Keyboard     = L'\uE92E';
 constexpr wchar_t Maximize     = L'\uE922';
 constexpr wchar_t FullScreen   = L'\uE1D9'; // Resolution icon
 constexpr wchar_t Color        = L'\uE790'; // Color palette
+constexpr wchar_t Utilities    = L'\uE90F'; // Repair / wrench (Utilities tab)
 
 // Draws a single glyph centered inside `rc`. Coordinates are in DIPs.
 void Draw(Renderer& r, wchar_t glyph, const RECT& rc, int size, COLORREF color);

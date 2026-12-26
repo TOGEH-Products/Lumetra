@@ -103,6 +103,7 @@ bool Application::Initialize(bool /*debugMode*/, bool startMinimized) {
         ScreenshotManager::Settings screenshotSettings;
         screenshotSettings.enabled = prefs.screenshotsEnabled;
         screenshotSettings.autoCopy = prefs.autoCopyScreenshot;
+        screenshotSettings.clickAction = prefs.screenshotClickAction;
         screenshotSettings.screenshotsDirectory = prefs.screenshotsDirectory.empty()
             ? PreferencesStore::GetDefaultScreenshotsDirectory()
             : prefs.screenshotsDirectory;
@@ -114,23 +115,26 @@ bool Application::Initialize(bool /*debugMode*/, bool startMinimized) {
 
         m_screenshotManager.SetSettings(screenshotSettings);
 
-        // Register per-profile hotkeys
-        for (const auto& profile : m_profileManager.GetAllProfiles()) {
+        // Register per-profile hotkeys and screenshot overrides
+        const auto pushProfile = [this](const ColorProfile& profile) {
+            m_screenshotManager.SetProfileOverrides(
+                profile.id,
+                ScreenshotManager::ProfileOverrides{
+                    profile.screenshotsEnabledOverride,
+                    profile.autoCopyScreenshotOverride,
+                    profile.screenshotClickActionOverride
+                });
             if (!profile.screenshotHotkey.empty()) {
                 HotkeyDefinition hotkey;
                 if (hotkey.FromString(profile.screenshotHotkey)) {
                     m_screenshotManager.RegisterProfileHotkey(profile.id, hotkey);
                 }
             }
+        };
+        for (const auto& profile : m_profileManager.GetAllProfiles()) {
+            pushProfile(profile);
         }
-
-        const auto& monitorProfile = m_profileManager.GetMonitorProfile();
-        if (!monitorProfile.screenshotHotkey.empty()) {
-            HotkeyDefinition hotkey;
-            if (hotkey.FromString(monitorProfile.screenshotHotkey)) {
-                m_screenshotManager.RegisterProfileHotkey(monitorProfile.id, hotkey);
-            }
-        }
+        pushProfile(m_profileManager.GetMonitorProfile());
 
     }
 
@@ -274,6 +278,11 @@ void Application::OnForegroundChanged(HWND hwnd, const ProcessInfo& process) {
         matchedProfile = &m_profileManager.GetDefaultProfile();
     }
 
+    // Keep the active profile known even when the colors do not change (for
+    // example at startup or after switching back to the fallback profile), so
+    // screenshot overrides and folders always follow the foreground app.
+    UpdateScreenshotManagerProfile(matchedProfile);
+
     UpdateResolutionForForeground(hwnd, matchedProfile, process);
 
     // Check if the required profile is already active
@@ -300,9 +309,6 @@ void Application::OnForegroundChanged(HWND hwnd, const ProcessInfo& process) {
 
     m_currentProfileId = matchedProfile->id;
     m_mainWindow.SetActiveProfileName(matchedProfile->name);
-
-    // Update screenshot manager with current profile
-    UpdateScreenshotManagerProfile(matchedProfile);
 }
 
 void Application::ClearPendingResolution() {
