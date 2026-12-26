@@ -36,6 +36,71 @@ public static class UiNative {
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion;
+        public short dmDriverVersion;
+        public short dmSize;
+        public short dmDriverExtra;
+        public int dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public int dmDisplayOrientation;
+        public int dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel;
+        public int dmPelsWidth;
+        public int dmPelsHeight;
+        public int dmDisplayFlags;
+        public int dmDisplayFrequency;
+        public int dmICMMethod;
+        public int dmICMIntent;
+        public int dmMediaType;
+        public int dmDitherType;
+        public int dmReserved1;
+        public int dmReserved2;
+        public int dmPanningWidth;
+        public int dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int ChangeDisplaySettings(ref DEVMODE devMode, uint flags);
+
+    private static DEVMODE NewDevMode() {
+        DEVMODE dm = new DEVMODE();
+        dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+        dm.dmDeviceName = "";
+        dm.dmFormName = "";
+        return dm;
+    }
+
+    public static string TrySetLargeDisplay() {
+        DEVMODE current = NewDevMode();
+        if (!EnumDisplaySettings(null, -1, ref current)) return "current mode unavailable";
+        string before = current.dmPelsWidth + "x" + current.dmPelsHeight;
+        if (current.dmPelsWidth >= 1400 && current.dmPelsHeight >= 900) return "kept " + before;
+        int[,] wanted = { { 1920, 1080 }, { 1600, 1200 }, { 1600, 900 }, { 1440, 900 } };
+        for (int w = 0; w < wanted.GetLength(0); ++w) {
+            DEVMODE candidate = NewDevMode();
+            for (int i = 0; EnumDisplaySettings(null, i, ref candidate); ++i) {
+                if (candidate.dmBitsPerPel != 32) continue;
+                if (candidate.dmPelsWidth != wanted[w, 0] || candidate.dmPelsHeight != wanted[w, 1]) continue;
+                int result = ChangeDisplaySettings(ref candidate, 0);
+                if (result == 0) return "changed " + before + " -> " + candidate.dmPelsWidth + "x" + candidate.dmPelsHeight;
+            }
+        }
+        return "no larger mode accepted; kept " + before;
+    }
+
     public static IntPtr FindMainWindowForProcess(uint processId) {
         IntPtr found = IntPtr.Zero;
         EnumWindows((hWnd, lParam) => {
@@ -145,6 +210,8 @@ function Set-OuterSize([int]$W, [int]$H) {
 $script:proc = $null
 try {
     Get-Process -Name Lumetra -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Write-Log ("display: " + [UiNative]::TrySetLargeDisplay())
+    Start-Sleep -Milliseconds 1500
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
     $psi.Arguments = '--log'
