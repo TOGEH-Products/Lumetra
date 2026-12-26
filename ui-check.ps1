@@ -28,6 +28,31 @@ public static class UiNative {
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    public static IntPtr FindMainWindowForProcess(uint processId) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hWnd, lParam) => {
+            uint windowPid;
+            GetWindowThreadProcessId(hWnd, out windowPid);
+            if (windowPid == processId) {
+                var name = new System.Text.StringBuilder(256);
+                GetClassName(hWnd, name, name.Capacity);
+                if (name.ToString() == "Lumetra_MainWindowClass") {
+                    found = hWnd;
+                    return false;
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 '@
 
@@ -120,7 +145,13 @@ function Set-OuterSize([int]$W, [int]$H) {
 $script:proc = $null
 try {
     Get-Process -Name Lumetra -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    $script:proc = Start-Process -FilePath $exe -ArgumentList '--log' -WorkingDirectory $repo -PassThru
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = '--log'
+    $psi.WorkingDirectory = $repo
+    $psi.UseShellExecute = $false
+    $script:proc = [System.Diagnostics.Process]::Start($psi)
+    Write-Log ("started pid={0} session={1} scriptSession={2}" -f $script:proc.Id, $script:proc.SessionId, [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
 
     for ($i = 0; $i -lt 80; $i++) {
         Start-Sleep -Milliseconds 500
@@ -128,8 +159,13 @@ try {
             Write-Log ("process exited early code={0}" -f $script:proc.ExitCode)
             break
         }
-        $script:hwnd = [UiNative]::FindWindow('Lumetra_MainWindowClass', $null)
+        $script:hwnd = [UiNative]::FindMainWindowForProcess([uint32]$script:proc.Id)
         if ($script:hwnd -ne [IntPtr]::Zero) { break }
+        $script:proc.Refresh()
+    }
+    if ($script:hwnd -eq [IntPtr]::Zero -and -not $script:proc.HasExited) {
+        $script:proc.Refresh()
+        Write-Log ("MainWindowHandle={0}" -f $script:proc.MainWindowHandle)
     }
     if ($script:hwnd -eq [IntPtr]::Zero) {
         $appLog = Join-Path $repo 'lumetra.log'
