@@ -957,7 +957,8 @@ void ProfileEditorView::DrawHero(Renderer& r, const RECT& rcBounds) {
     subtitleStyle.trim = true;
     r.DrawText(subtitle.c_str(), subtitleStyle,
                static_cast<float>(rcName.left), static_cast<float>(rcName.bottom + 4),
-               static_cast<float>(std::max(1, content.right - rcName.left)), 18.0f,
+               static_cast<float>(std::max(1, static_cast<int>(content.right) -
+                                                static_cast<int>(rcName.left))), 18.0f,
                UITheme::TEXT_TERTIARY, DWRITE_TEXT_ALIGNMENT_LEADING,
                DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
 
@@ -1489,7 +1490,8 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
             }
 
             const int textLeft = row.rcRow.left + UTIL_ROW_PAD_X;
-            const int textWidth = std::max(1, row.rcControl.left - 14 - textLeft);
+            const int textWidth =
+                std::max(1, static_cast<int>(row.rcControl.left) - 14 - textLeft);
             const int titleTop = row.rcRow.top + UTIL_ROW_TOP;
             const int titleHeight = row.titleLines * 18;
 
@@ -1551,7 +1553,7 @@ void ProfileEditorView::Paint(Renderer& r, const RECT& rcBounds) {
                        : L"Choose a temporary display mode for this game",
                    resolutionSubtitle, static_cast<float>(left),
                    static_cast<float>(card.top + 37),
-                   static_cast<float>(std::max(1, actionButton.left - left - 12)), 16.0f,
+                   static_cast<float>(std::max(1, static_cast<int>(actionButton.left) - left - 12)), 16.0f,
                    UITheme::TEXT_SECONDARY, DWRITE_TEXT_ALIGNMENT_LEADING,
                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
 
