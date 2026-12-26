@@ -120,14 +120,27 @@ function Set-OuterSize([int]$W, [int]$H) {
 $script:proc = $null
 try {
     Get-Process -Name Lumetra -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    $script:proc = Start-Process -FilePath $exe -WorkingDirectory $repo -PassThru
+    $script:proc = Start-Process -FilePath $exe -ArgumentList '--log' -WorkingDirectory $repo -PassThru
 
     for ($i = 0; $i -lt 80; $i++) {
         Start-Sleep -Milliseconds 500
+        if ($script:proc.HasExited) {
+            Write-Log ("process exited early code={0}" -f $script:proc.ExitCode)
+            break
+        }
         $script:hwnd = [UiNative]::FindWindow('Lumetra_MainWindowClass', $null)
         if ($script:hwnd -ne [IntPtr]::Zero) { break }
     }
-    if ($script:hwnd -eq [IntPtr]::Zero) { throw 'Lumetra main window did not appear.' }
+    if ($script:hwnd -eq [IntPtr]::Zero) {
+        $appLog = Join-Path $repo 'lumetra.log'
+        if (Test-Path $appLog) {
+            Copy-Item -Path $appLog -Destination (Join-Path $outDir 'lumetra.log') -Force
+            Get-Content -Path $appLog | ForEach-Object { Write-Log ("app: " + $_) }
+        } else {
+            Write-Log 'no lumetra.log was written'
+        }
+        throw 'Lumetra main window did not appear.'
+    }
 
     Start-Sleep -Seconds 3
     [UiNative]::ShowWindow($script:hwnd, 9) | Out-Null
