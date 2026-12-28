@@ -4,6 +4,14 @@ Notable user-facing changes are recorded here. This changelog does not replace r
 
 ## Unreleased
 
+## 0.3.2
+
+- Rename the **Shortcut** tab to **Utilities** and give it a wrench icon for Monitor and game profiles.
+- Replace the screenshot hotkey panel with Settings-style **Screenshots** rows.
+- Add per-profile screenshot options (enable, auto-copy, notification click action). Each option has a **Don't override** choice that uses the value from Settings.
+- Apply color slider changes smoothly while you drag.
+- Fix text fit in the profile header, Utilities rows, and Resolution tab so labels do not clip.
+
 ## 0.3.1
 
 - Add **True Colors**: each game profile gets an accent color sampled from its icon, applied to the profile list, selected row, avatar tile, and editor hero glow; accents refresh when a custom icon is changed or reset.

@@ -62,7 +62,8 @@ if not exist "%NINJA_DIR%\ninja.exe" (
 set "PATH=%CMAKE_DIR%;%NINJA_DIR%;%PATH%"
 
 echo [2/4] Configuring Lumetra (Release, x64)...
-cmake -S "%CD%" -B "%CD%\build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+rem Bake in the official public repository so in-app update checks work.
+cmake -S "%CD%" -B "%CD%\build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLUMETRA_GITHUB_OWNER=TOGEH-Products -DLUMETRA_GITHUB_REPO=Lumetra
 if errorlevel 1 goto :fail
 
 echo [3/4] Building and linking Lumetra.exe...

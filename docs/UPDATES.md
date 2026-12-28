@@ -16,7 +16,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DLUMETRA_GITHUB_REPO=YOUR_REPOSITORY
 ```
 
-These are public identifiers, not credentials. Do not add a token or secret to the application. The owner and repository values are restricted to URL-safe name characters.
+`build.bat` passes these identifiers automatically. They are public identifiers, not credentials. Do not add a token or secret to the application. The owner and repository values are restricted to URL-safe name characters.
 
 ## Expected release package
 

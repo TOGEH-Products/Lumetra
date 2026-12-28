@@ -44,7 +44,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 For a release build, set the canonical public GitHub identifiers with `-DLUMETRA_GITHUB_OWNER=YOUR_OWNER -DLUMETRA_GITHUB_REPO=YOUR_REPOSITORY`. They are empty by default, so update checks remain disabled until configured. See [update documentation](docs/UPDATES.md).
 
-Or run `build.bat` from the project directory to locate Visual Studio's x64 toolchain, build a Release executable, and update the current user's Start Menu installation. Close Lumetra before running it so Windows can replace the installed executable.
+Or run `build.bat` from the project directory to locate Visual Studio's x64 toolchain, build a Release executable with in-app updates enabled, and update the current user's Start Menu installation. Close Lumetra before running it so Windows can replace the installed executable.
 
 The executable is `build\Lumetra.exe`. When building with CMake directly, install or refresh the current user's app and Start Menu shortcut with:
 

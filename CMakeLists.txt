@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Lumetra
-    VERSION 0.3.1
+    VERSION 0.3.2
     DESCRIPTION "Automatic display color profiles for games"
     LANGUAGES CXX RC
 )
