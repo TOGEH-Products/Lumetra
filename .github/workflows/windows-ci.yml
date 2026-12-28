@@ -13,9 +13,10 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    # The publish steps below only run for tags. GitHub Actions does not allow
+    # The publish steps below run for version tags and for pushes to main that
+    # introduce a new project version. GitHub Actions does not allow
     # expressions in permissions, so the job requests content write here; the
-    # steps that can publish are guarded by the tag check.
+    # steps that can publish are guarded by the resolved release tag.
     permissions:
       contents: write
     steps:
@@ -33,17 +34,44 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Resolve release tag
+        id: release
+        shell: pwsh
+        env:
+          # Create the tag with the built-in token so GitHub does not start a
+          # second run for the tag push; this run publishes the release itself.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = ''
+          if ("${{ github.ref }}" -like 'refs/tags/v*') {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ github.ref }}" -eq 'refs/heads/main') {
+            $line = Select-String -Path CMakeLists.txt `
+              -Pattern '^\s*VERSION\s+(\d+\.\d+\.\d+)\s*$' | Select-Object -First 1
+            if (-not $line) { throw 'Could not read the project version.' }
+            $candidate = 'v' + $line.Matches[0].Groups[1].Value
+            gh api "repos/${{ github.repository }}/git/ref/tags/$candidate" 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              gh api -X POST "repos/${{ github.repository }}/git/refs" `
+                -f "ref=refs/tags/$candidate" -f "sha=${{ github.sha }}" 2>$null | Out-Null
+              if ($LASTEXITCODE -ne 0) {
+                throw "Could not create the release tag $candidate."
+              }
+              $tag = $candidate
+            }
+          }
+          if ($tag) { "tag=$tag" >> $env:GITHUB_OUTPUT }
       - name: Package release asset
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.release.outputs.tag != ''
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
+          $version = "${{ steps.release.outputs.tag }}".TrimStart('v')
           New-Item -ItemType Directory -Force -Path package/Lumetra | Out-Null
           Copy-Item -Recurse -Force build/Release/* package/Lumetra/
           Compress-Archive -Path package/Lumetra `
             -DestinationPath "package/Lumetra-$version-win-x64.zip" -Force
       - name: Publish release asset
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.release.outputs.tag != ''
         shell: pwsh
         env:
           # Use the release owner's personal access token when the secret is
@@ -51,7 +79,7 @@ jobs:
           # secret, fall back to the built-in token (github-actions[bot]).
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = "${{ steps.release.outputs.tag }}"
           $asset = (Get-ChildItem package/Lumetra-*-win-x64.zip |
             Select-Object -First 1).FullName
           gh release view $tag 2>$null
